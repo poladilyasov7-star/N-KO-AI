@@ -14,8 +14,9 @@ jobs:
           gradle-version: '8.9'
       - name: Build
         run: |
-          mkdir -p b/app/src/main/java/az/niko b/app/src/main/res/drawable
-          cp MainActivity.java WakeService.java b/app/src/main/java/az/niko/
+          mkdir -p b/app/src/main/java/az/niko b/app/src/main/res/drawable b/app/src/main/res/xml
+          echo '<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android" android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged" android:accessibilityFeedbackType="feedbackGeneric" android:packageNames="com.whatsapp" android:canRetrieveWindowContent="true" android:accessibilityFlags="flagReportViewIds"/>' > b/app/src/main/res/xml/send.xml
+          cp *.java b/app/src/main/java/az/niko/
           cp AndroidManifest.xml b/app/src/main/
           cp icon-512.png b/app/src/main/res/drawable/icon.png
           cat > b/settings.gradle <<'G'
