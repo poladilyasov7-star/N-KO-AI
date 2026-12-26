@@ -1,0 +1,105 @@
+import os, time, hmac
+import requests
+from flask import Flask, request, jsonify, send_from_directory
+
+app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 200_000
+BASE = os.path.dirname(os.path.abspath(__file__))
+
+# provayder: (ünvan, açarın adı, standart model)
+PROVIDERS = {
+    "groq": ("https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY", "openai/gpt-oss-120b"),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY", ""),
+    "openai": ("https://api.openai.com/v1/chat/completions", "OPENAI_API_KEY", ""),
+}
+
+def fail(msg, code):
+    return jsonify(error=msg), code
+
+@app.get("/")
+def home():
+    return send_from_directory(BASE, "index.html")
+
+@app.get("/<any('manifest.json', 'icon-192.png', 'icon-512.png'):name>")
+def static_file(name):
+    return send_from_directory(BASE, name)
+
+@app.get("/.well-known/assetlinks.json")
+def assetlinks():
+    return send_from_directory(BASE, "assetlinks.json")
+
+@app.post("/api/chat")
+def chat():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return fail("Sorğu düzgün deyil.", 400)
+
+    password = os.getenv("APP_PASSWORD", "")
+    if not password:
+        return fail("Serverdə APP_PASSWORD təyin edilməyib.", 500)
+    if not hmac.compare_digest(str(data.get("password", "")).encode(), password.encode()):
+        time.sleep(2)
+        return fail("Parol səhvdir. Parametrlərdən yoxlayın.", 401)
+
+    name = os.getenv("AI_PROVIDER", "groq").lower()
+    if name not in PROVIDERS:
+        return fail("AI_PROVIDER groq, gemini və ya openai olmalıdır.", 500)
+    url, key_name, default_model = PROVIDERS[name]
+    key, model = os.getenv(key_name), os.getenv("AI_MODEL") or default_model
+    if not key or not model:
+        return fail(f"Serverdə {key_name} və ya AI_MODEL çatışmır.", 500)
+
+    history = [
+        {"role": m["role"], "content": str(m.get("content", ""))[:4000]}
+        for m in (data.get("messages") or [])[-20:]
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+    ]
+    if not history:
+        return fail("Mesaj boşdur.", 400)
+
+    system = (
+        "Sən NİKO AI adlı şəxsi köməkçisən. İstifadəçi hansı dildə yazırsa, o dildə cavab ver. "
+        "Yazı səhvlərini başa düş. Cavablar səslə oxunur: qısa, sadə, formatsız yaz. "
+        "Etmədiyin işi etdiyini demə.\n"
+        f"İstifadəçinin adı: {str(data.get('name', ''))[:60]}\n"
+        f"Yadda saxlanan qeydlər: {str(data.get('memory', ''))[:3000]}\n"
+        f"Cihaz məlumatı: {str(data.get('device', ''))[:200]}"
+    )
+
+    if data.get("phone"):
+        system += (
+            "\nTelefon əmri istənərsə, qısa cavabdan sonra ayrıca sətirdə bir əmr yaz: CMD {JSON}. Növlər: "
+            '{"a":"flash","on":true}, {"a":"app","q":"tətbiq adı"}, {"a":"call","q":"kontakt və ya nömrə"}, '
+            '{"a":"whatsapp","q":"kontakt","text":"mesaj"}, {"a":"alarm","h":7,"m":0,"text":""}, '
+            '{"a":"timer","s":60,"text":""}, {"a":"event","title":"","start":"2027-01-31T14:00"}, '
+            '{"a":"map","q":"yaxın apteklər"}, {"a":"search","q":""}. '
+            "Hava, valyuta, uçuş kimi canlı məlumat üçün search işlət. Əmr istənməyibsə CMD yazma."
+        )
+    else:
+        system += "\nTelefonu idarə edə bilmirsən."
+
+    try:
+        r = requests.post(
+            url,
+            headers={"Authorization": f"Bearer {key}"},
+            json={"model": model, "messages": [{"role": "system", "content": system}] + history},
+            timeout=25,
+        )
+    except requests.Timeout:
+        return fail("AI gec cavab verdi. Yenidən yoxlayın.", 504)
+    except requests.RequestException:
+        return fail("AI xidmətinə qoşulmaq olmadı.", 502)
+
+    if not r.ok:
+        app.logger.error("AI %s: %s", r.status_code, r.text[:500])
+        msg = {401: "API açarı səhvdir.", 429: "Sorğu limiti doldu. Bir az sonra yoxlayın.",
+               404: "Model tapılmadı. AI_MODEL dəyərini yoxlayın."}
+        return fail(msg.get(r.status_code, f"AI xətası ({r.status_code})."), 502)
+    try:
+        reply = r.json()["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return fail("AI-dan anlaşılmayan cavab gəldi.", 502)
+    return jsonify(reply=reply or "Boş cavab gəldi, yenidən yazın.")
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 5000)))
