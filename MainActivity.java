@@ -22,6 +22,8 @@ public class MainActivity extends Activity {
     TextToSpeech tts;
     SpeechRecognizer sr;
     String home = "";
+    boolean pendingWake;
+    float peak;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -30,12 +32,17 @@ public class MainActivity extends Activity {
         setContentView(web);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
+        web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+        pendingWake = getIntent().getBooleanExtra("wake", false);
         web.addJavascriptInterface(new Bridge(), "Niko");
         web.setWebViewClient(new WebViewClient() {
             // Yalnız öz saytımız tətbiqin içində açılır
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
                 return !"https".equals(u.getScheme()) || !Uri.parse(home).getHost().equals(u.getHost());
+            }
+            @Override public void onPageFinished(WebView v, String url) {
+                if (pendingWake) { pendingWake = false; js("awake()"); }
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                 if (r.isForMainFrame()) askUrl();
@@ -66,7 +73,44 @@ public class MainActivity extends Activity {
 
     void js(String code) { runOnUiThread(() -> web.evaluateJavascript(code, null)); }
 
-    @Override protected void onPause() { super.onPause(); js("setWake(false)"); }
+    @Override protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        if (i.getBooleanExtra("wake", false)) js("awake()");
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        WakeService.paused = true;
+        if (getSharedPreferences("bg", 0).getBoolean("on", false) && mic()) startForegroundService(new Intent(this, WakeService.class));
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        js("setWake(false)");
+        WakeService.paused = false;
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        if (result == RESULT_OK && data != null) {
+            ArrayList<String> l = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (l != null && !l.isEmpty()) js("onSpeech(" + JSONObject.quote(l.get(0)) + ")");
+        }
+    }
+
+    boolean mic() { return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED; }
+
+    static SpeechRecognizer recognizer(Context c) {
+        for (ResolveInfo r : c.getPackageManager().queryIntentServices(new Intent("android.speech.RecognitionService"), 0))
+            if (r.serviceInfo.packageName.startsWith("com.google."))
+                return SpeechRecognizer.createSpeechRecognizer(c, new ComponentName(r.serviceInfo.packageName, r.serviceInfo.name));
+        return SpeechRecognizer.createSpeechRecognizer(c);
+    }
+
+    static Intent speech(String lang) {
+        return new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
+    }
 
     @Override protected void onDestroy() {
         tts.shutdown();
@@ -74,15 +118,75 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    String number(String q) {
-        if (q.matches("[+\\d][\\d ()-]{2,}")) return q;
-        if (q.isEmpty() || checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null;
-        String num = ContactsContract.CommonDataKinds.Phone.NUMBER;
-        try (Cursor c = getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                new String[]{num}, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ?",
-                new String[]{"%" + q + "%"}, null)) {
-            return c != null && c.moveToFirst() ? c.getString(0) : null;
+    static String norm(String s) {
+        return s.toLowerCase(new Locale("az")).replace('ə', 'e').replace('ı', 'i').replace('ö', 'o').replace('ü', 'u')
+            .replace('ş', 's').replace('ç', 'c').replace('ğ', 'g').replaceAll("[^\\p{L}\\p{N}]", "");
+    }
+
+    static int score(String name, String query) {
+        String a = norm(name), b = norm(query);
+        if (a.isEmpty() || b.isEmpty()) return 0;
+        if (a.equals(b)) return 100;
+        if (a.startsWith(b)) return 90;
+        if (a.contains(b)) return 80;
+        if (a.length() >= 3 && b.startsWith(a)) return 75; // şəkilçi: Anama -> Ana
+        int[] row = new int[b.length() + 1];
+        for (int j = 0; j < row.length; j++) row[j] = j;
+        for (int i = 1; i <= a.length(); i++) {
+            int diag = row[0];
+            row[0] = i;
+            for (int j = 1; j <= b.length(); j++) {
+                int up = row[j];
+                row[j] = Math.min(Math.min(up, row[j - 1]) + 1, diag + (a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1));
+                diag = up;
+            }
         }
+        return 100 - 100 * row[b.length()] / Math.max(a.length(), b.length());
+    }
+
+    // items: {görünən ad, dəyər}. Bir neçə oxşar varsa istifadəçi seçir.
+    String choose(List<String[]> items, String query, java.util.function.Consumer<String> act) {
+        items.removeIf(x -> score(x[0], query) < 60);
+        if (items.isEmpty()) return "Tapılmadı: " + query;
+        items.sort((x, y) -> score(y[0], query) - score(x[0], query));
+        int best = score(items.get(0)[0], query);
+        items.removeIf(x -> score(x[0], query) < best - 15);
+        if (items.size() == 1) { act.accept(items.get(0)[1]); return "Hazırdır: " + items.get(0)[0]; }
+        String[] labels = new String[Math.min(items.size(), 8)];
+        for (int i = 0; i < labels.length; i++) labels[i] = items.get(i)[0] + (items.get(i)[1].matches("[+\\d ()-]+") ? "  " + items.get(i)[1] : "");
+        runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("Hansını?")
+            .setItems(labels, (d, i) -> act.accept(items.get(i)[1])).show());
+        return "Ekrandan seçin.";
+    }
+
+    String contact(String q, java.util.function.Consumer<String> act) {
+        if (q.matches("[+\\d][\\d ()-]{2,}")) { act.accept(q); return "Hazırdır."; }
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.READ_CONTACTS}, 2);
+            return "Kontakt icazəsi verin və yenidən deyin.";
+        }
+        List<String[]> all = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        try (Cursor c = getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, new String[]{
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER}, null, null, null)) {
+            while (c != null && c.moveToNext()) {
+                String name = c.getString(0), num = c.getString(1);
+                if (name != null && num != null && seen.add(name + intl(num))) all.add(new String[]{name, num});
+            }
+        }
+        return choose(all, q, act);
+    }
+
+    static String intl(String n) {
+        String d = n.replaceAll("\\D", "");
+        if (d.startsWith("00")) return d.substring(2);
+        if (d.length() == 10 && d.startsWith("0")) return "994" + d.substring(1);
+        return d.length() == 9 ? "994" + d : d;
+    }
+
+    void whatsapp(String number, String text) {
+        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + intl(number) + "?text=" + Uri.encode(text)));
+        try { startActivity(new Intent(i).setPackage("com.whatsapp")); } catch (Exception e) { startActivity(i); }
     }
 
     void view(String action, String uri) { startActivity(new Intent(action, Uri.parse(uri))); }
@@ -105,32 +209,50 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> { if (sr != null) sr.cancel(); js("onSpeechEnd('')"); });
         }
 
-        @JavascriptInterface public void listen(String lang) {
+        @JavascriptInterface public void background(boolean on, String lang) {
+            getSharedPreferences("bg", 0).edit().putBoolean("on", on).putString("lang", lang).apply();
+            runOnUiThread(() -> {
+                Intent service = new Intent(MainActivity.this, WakeService.class);
+                if (!on) { stopService(service); return; }
+                if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 3);
+                if (mic()) startForegroundService(service);
+                if (!Settings.canDrawOverlays(MainActivity.this))
+                    view(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:" + getPackageName());
+            });
+        }
+
+        @JavascriptInterface public void listen(String lang, boolean tap) {
             runOnUiThread(() -> {
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
                     js("onSpeechEnd('not-allowed')");
                     return;
                 }
                 if (sr != null) sr.destroy();
-                sr = SpeechRecognizer.createSpeechRecognizer(MainActivity.this);
+                peak = 0;
+                sr = recognizer(MainActivity.this);
                 sr.setRecognitionListener(new RecognitionListener() {
                     public void onReadyForSpeech(Bundle p) {}
                     public void onBeginningOfSpeech() {}
-                    public void onRmsChanged(float v) { js("window.level=" + v); }
+                    public void onRmsChanged(float v) { peak = Math.max(peak, v); js("window.level=" + v); }
                     public void onBufferReceived(byte[] x) {}
                     public void onEndOfSpeech() {}
                     public void onPartialResults(Bundle p) {}
                     public void onEvent(int t, Bundle p) {}
-                    public void onError(int e) { js("onSpeechEnd('')"); }
+                    public void onError(int e) {
+                        boolean silent = e == 6 || e == 7;
+                        js("onSpeechEnd('" + (silent ? "" : "kod " + e) + "')");
+                        // Tanıyıcı işləməsə, sistemin səs pəncərəsi açılır
+                        if (!silent && tap) try { startActivityForResult(speech(lang), 5); } catch (Exception x) {}
+                    }
                     public void onResults(Bundle r) {
                         ArrayList<String> l = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                        js("window.loud=" + (peak > 9.5f));
                         if (l != null && !l.isEmpty()) js("onSpeech(" + JSONObject.quote(l.get(0)) + ")");
                         js("onSpeechEnd('')");
                     }
                 });
-                sr.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang));
+                sr.startListening(speech(lang));
             });
         }
 
@@ -147,29 +269,25 @@ public class MainActivity extends Activity {
                                 return "Hazırdır.";
                             }
                         return "Fənər tapılmadı.";
-                    case "app":
+                    case "app": {
                         PackageManager pm = getPackageManager();
-                        Locale az = new Locale("az");
-                        Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-                        for (ResolveInfo r : pm.queryIntentActivities(launcher, 0))
-                            if (!q.isEmpty() && r.loadLabel(pm).toString().toLowerCase(az).contains(q.toLowerCase(az))) {
-                                startActivity(pm.getLaunchIntentForPackage(r.activityInfo.packageName));
-                                return "Açıldı.";
-                            }
-                        return "Tətbiq tapılmadı: " + q;
-                    case "call": {
-                        String n = number(q);
-                        if (n == null) return "Kontakt tapılmadı: " + q;
-                        view(Intent.ACTION_DIAL, "tel:" + Uri.encode(n));
-                        return "Zəng düyməsini basın.";
+                        List<String[]> apps = new ArrayList<>();
+                        String want = q;
+                        for (ResolveInfo r : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0))
+                            apps.add(new String[]{r.loadLabel(pm).toString(), r.activityInfo.packageName});
+                        String k = norm(q);
+                        if (k.startsWith("vatsap") || k.startsWith("votsap")) want = "WhatsApp";
+                        if (k.startsWith("yutub")) want = "YouTube";
+                        if (k.startsWith("insta")) want = "Instagram";
+                        if (k.startsWith("teleqram")) want = "Telegram";
+                        return choose(apps, want, p -> startActivity(pm.getLaunchIntentForPackage(p)));
                     }
+                    case "call":
+                        return contact(q, n -> view(Intent.ACTION_DIAL, "tel:" + Uri.encode(n)));
                     case "whatsapp": {
-                        String n = number(q);
-                        if (n == null && !q.isEmpty()) return "Kontakt tapılmadı: " + q;
-                        String d = n == null ? "" : n.replaceAll("\\D", "");
-                        if (d.length() == 10 && d.startsWith("0")) d = "994" + d.substring(1);
-                        view(Intent.ACTION_VIEW, "https://wa.me/" + d + "?text=" + Uri.encode(c.optString("text")));
-                        return "Mesaj hazırdır, göndərməyi siz təsdiqləyin.";
+                        String text = c.optString("text");
+                        if (q.isEmpty()) { whatsapp("", text); return "WhatsApp açıldı."; }
+                        return contact(q, n -> whatsapp(n, text));
                     }
                     case "alarm":
                         startActivity(new Intent(AlarmClock.ACTION_SET_ALARM)

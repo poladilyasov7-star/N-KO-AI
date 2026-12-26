@@ -52,6 +52,9 @@ dialog input,dialog select,dialog textarea{width:100%;margin-top:4px}
     <option value="az-AZ">Azərbaycan</option><option value="tr-TR">Türk</option><option value="en-US">English</option><option value="ru-RU">Русский</option><option value="ar-SA">العربية</option>
   </select></label>
   <label>Balonun rəngi<select id="color"><option value="#1e6bff">Mavi</option><option value="#ff10c0">Çəhrayı</option><option value="#12c977">Yaşıl</option><option value="#8b3dff">Bənövşəyi</option></select></label>
+  <label>Səs<select id="gender"><option value="male">Kişi</option><option value="female">Qadın</option><option value="erkek_1">Enpe kişi 1</option><option value="erkek_2">Enpe kişi 2</option><option value="erkek_3">Enpe kişi 3</option><option value="erkek_4">Enpe kişi 4</option><option value="erkek_5">Enpe kişi 5</option><option value="kadin_1">Enpe qadın 1</option><option value="kadin_2">Enpe qadın 2</option><option value="kadin_3">Enpe qadın 3</option><option value="kadin_4">Enpe qadın 4</option></select></label>
+  <label>Xarakter (küsmə, naz)<select id="character"><option value="1">Yanılı</option><option value="0">Sönülü</option></select></label>
+  <label>Arxa plan və kilid ekranında “Hey Niko” (APK)<select id="bg"><option value="0">Sönülü</option><option value="1">Yanılı</option></select></label>
   <label>Səs sürəti<input id="rate" type="range" min="0.6" max="1.8" step="0.1"></label>
   <label>Yaddaş (redaktə edə bilərsiniz)<textarea id="memory" rows="5"></textarea></label>
   <button id="save" class="go">Yadda saxla</button>
@@ -67,12 +70,12 @@ let history=load("niko_history",[]),busy=false,listening=false,speaking=false,wa
 // APK daxilində səsi Android tanıyır
 let shim=null;
 if(window.Niko){
-  window.SpeechRecognition=class{start(){shim=this;Niko.listen(this.lang)}abort(){Niko.stopListen()}};
+  window.SpeechRecognition=class{start(){shim=this;Niko.listen(this.lang,!wake)}abort(){Niko.stopListen()}};
   window.onSpeech=t=>shim?.onresult({results:[[{transcript:t}]]});
   window.onSpeechEnd=e=>{window.level=0;if(e)shim?.onerror({error:e});shim?.onend()};
   window.onSpeakEnd=()=>{speaking=false;orb();resume()};
 }
-const clean=t=>t.replace(/^CMD \{.*\}\s*$/m,"").trim();
+const clean=t=>t.replace(/^(CMD|MEM) .*$/gm,"").trim();
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 let rec=null;
 
@@ -118,11 +121,13 @@ async function send(text){
   const messages=[...history,{role:"user",content:text}].slice(-20);
   try{
     const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({phone:!!window.Niko,password:cfg.password,name:cfg.name,memory:cfg.memory,device:await device(),messages})});
+      body:JSON.stringify({phone:!!window.Niko,loud:!!window.loud,character:cfg.character!=="0",password:cfg.password,name:cfg.name,memory:cfg.memory,device:await device(),messages})});
     const d=await r.json().catch(()=>({error:"Server cavab vermədi ("+r.status+")."}));
     if(!r.ok)throw new Error(d.error);
     history=[...messages,{role:"assistant",content:d.reply}].slice(-100);
     save("niko_history",history);
+    window.loud=false;
+    for(const m of d.reply.matchAll(/^MEM (.+)$/gm))if(!cfg.memory.includes(m[1])){cfg.memory=(cfg.memory+"\n"+m[1]).trim().slice(-3000);save("niko_cfg",cfg)}
     let out=clean(d.reply);const c=d.reply.match(/^CMD (\{.*\})\s*$/m);
     if(c&&window.Niko)out=(out+"\n"+Niko.run(c[1])).trim();
     bubble(out,"assistant");status("");busy=false;speak(out);
@@ -146,7 +151,7 @@ function listen(){
     }
     awaiting=false;send(t);
   };
-  rec.onerror=e=>{if(e.error==="not-allowed"){setWake(false);status("Mikrofona icazə verin")}};
+  rec.onerror=e=>{if(e.error==="not-allowed"){setWake(false);status("Mikrofona icazə verin")}else status("Mikrofon xətası: "+e.error)};
   rec.onend=()=>{listening=false;if(!wake&&$("status").textContent==="Dinləyirəm…")status("");if(!speaking)orb();resume()};
   try{rec.start();listening=true;orb("listen");status(wake&&!awaiting?"“Hey Niko” deyin":"Dinləyirəm…")}catch{}
 }
@@ -157,11 +162,28 @@ $("orb").onclick=()=>{if(speaking){hush();resume()}else if(listening){setWake(fa
 $("wake").onclick=()=>setWake(!wake);
 $("send").onclick=()=>send($("q").value);
 $("q").onkeydown=e=>{if(e.key==="Enter")send($("q").value)};
-const fields=["password","name","lang","color","rate","memory"];
+const fields=["password","name","lang","color","rate","memory","gender","character","bg"];
+cfg.gender=cfg.gender||"male";cfg.character=cfg.character||"1";cfg.bg=cfg.bg||"0";
 cfg.color=cfg.color||"#1e6bff";
 $("set").onclick=()=>{fields.forEach(f=>$(f).value=cfg[f]);$("dlg").showModal()};
-$("save").onclick=()=>{fields.forEach(f=>cfg[f]=$(f).value);save("niko_cfg",cfg);$("dlg").close()};
+$("save").onclick=()=>{fields.forEach(f=>cfg[f]=$(f).value);save("niko_cfg",cfg);$("dlg").close();window.Niko?.background(cfg.bg==="1",cfg.lang)};
 $("clear").onclick=()=>{history=[];save("niko_history",history);$("chat").textContent="";$("dlg").close()};
+
+// Təbii səs serverdən, alınmasa telefonun səsi
+let audio=null,ticket=0;
+const localSpeak=speak,localHush=hush;
+hush=()=>{ticket++;if(audio){audio.pause();audio=null}localHush()};
+speak=async text=>{
+  hush();const my=ticket;speaking=true;orb("speak");
+  try{
+    const r=await fetch("/api/tts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:cfg.password,lang:cfg.lang,gender:cfg.gender,text})});
+    if(!r.ok)throw 0;
+    const blob=await r.blob();if(my!==ticket)return;
+    audio=new Audio(URL.createObjectURL(blob));audio.playbackRate=+cfg.rate;
+    audio.onended=()=>{speaking=false;orb();resume()};await audio.play();
+  }catch{if(my===ticket)localSpeak(text)}
+};
+function awake(){awaiting=true;hush();listen()}
 
 // Canlı balon
 const g=$("blob").getContext("2d");let amp=4;

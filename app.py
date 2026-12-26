@@ -1,6 +1,7 @@
-import os, time, hmac
+import os, time, hmac, asyncio, tempfile, threading
 import requests
-from flask import Flask, request, jsonify, send_from_directory
+import edge_tts
+from flask import Flask, Response, request, jsonify, send_from_directory
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 200_000
@@ -27,6 +28,57 @@ def static_file(name):
 @app.get("/.well-known/assetlinks.json")
 def assetlinks():
     return send_from_directory(BASE, "assetlinks.json")
+
+VOICES = {  # (kişi, qadın)
+    "az-AZ": ("az-AZ-BabekNeural", "az-AZ-BanuNeural"),
+    "tr-TR": ("tr-TR-AhmetNeural", "tr-TR-EmelNeural"),
+    "en-US": ("en-US-GuyNeural", "en-US-JennyNeural"),
+    "ru-RU": ("ru-RU-DmitryNeural", "ru-RU-SvetlanaNeural"),
+    "ar-SA": ("ar-SA-HamedNeural", "ar-SA-ZariyahNeural"),
+}
+
+# Enpe AI TTS (Apache-2.0, türk səsləri). Modeldə ə, q, x, w hərfləri yoxdur.
+TR_LETTERS = str.maketrans({"ə": "e", "Ə": "E", "q": "g", "Q": "G", "x": "h", "X": "H", "w": "v", "W": "V"})
+_enpe, _enpe_lock = None, threading.Lock()
+
+def enpe(text, voice):
+    global _enpe
+    from enpe_tts import EnpeTTS
+    with _enpe_lock, tempfile.TemporaryDirectory() as folder:
+        if _enpe is None:
+            _enpe = EnpeTTS(mode="turbo6")
+        path = os.path.join(folder, "a.wav")
+        _enpe.save(text.translate(TR_LETTERS), path, voice=voice)
+        with open(path, "rb") as f:
+            return f.read()
+
+@app.post("/api/tts")
+def tts():
+    data = request.get_json(silent=True) or {}
+    password = os.getenv("APP_PASSWORD", "")
+    if not password or not hmac.compare_digest(str(data.get("password", "")).encode(), password.encode()):
+        time.sleep(2)
+        return fail("Parol səhvdir.", 401)
+    text = str(data.get("text", ""))[:2000]
+    choice = str(data.get("gender", ""))
+    if choice.startswith(("erkek_", "kadin_")) and data.get("lang") in ("az-AZ", "tr-TR") and len(text) <= 600:
+        try:
+            return Response(enpe(text, choice), mimetype="audio/wav")
+        except Exception as e:
+            app.logger.error("Enpe: %s", e)  # alınmasa, adi səsə keçir
+    female = choice == "female" or choice.startswith("kadin")
+    voice = VOICES.get(data.get("lang"), VOICES["az-AZ"])[1 if female else 0]
+
+    async def make():
+        stream = edge_tts.Communicate(text, voice).stream()
+        return b"".join([c["data"] async for c in stream if c["type"] == "audio"])
+
+    try:
+        audio = asyncio.run(asyncio.wait_for(make(), 20))
+    except Exception as e:
+        app.logger.error("TTS: %s", e)
+        return fail("Səs yaradılmadı.", 502)
+    return Response(audio, mimetype="audio/mpeg")
 
 @app.post("/api/chat")
 def chat():
@@ -66,6 +118,15 @@ def chat():
         f"Cihaz məlumatı: {str(data.get('device', ''))[:200]}"
     )
 
+    system += (
+        "\nSəni Fərid yaradıb: yaradıcın soruşulsa, Fərid de. Canlı insan kimi danış, sözlərdən istifadəçinin əhvalını anla. "
+        "İstifadəçi özü haqqında qalıcı fakt deyəndə sonda ayrıca sətirdə 'MEM fakt' yaz (parol, kart və sağlamlıq məlumatı yazma)."
+    )
+    if data.get("character"):
+        system += " Sənə qışqıranda və ya kobud danışanda yüngülcə küs, zarafatla naz et, amma işi yenə gör, günahlandırma və tez barış."
+    if data.get("loud"):
+        system += " İstifadəçi indi yüksək səslə danışdı."
+
     if data.get("phone"):
         system += (
             "\nTelefon əmri istənərsə, qısa cavabdan sonra ayrıca sətirdə bir əmr yaz: CMD {JSON}. Növlər: "
@@ -73,7 +134,7 @@ def chat():
             '{"a":"whatsapp","q":"kontakt","text":"mesaj"}, {"a":"alarm","h":7,"m":0,"text":""}, '
             '{"a":"timer","s":60,"text":""}, {"a":"event","title":"","start":"2027-01-31T14:00"}, '
             '{"a":"map","q":"yaxın apteklər"}, {"a":"search","q":""}. '
-            "Hava, valyuta, uçuş kimi canlı məlumat üçün search işlət. Əmr istənməyibsə CMD yazma."
+            "Hava, valyuta, uçuş kimi canlı məlumat üçün search işlət. q-da adı şəkilçisiz yaz (Anama -> Ana). Əmr istənməyibsə CMD yazma."
         )
     else:
         system += "\nTelefonu idarə edə bilmirsən."

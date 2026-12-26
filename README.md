@@ -15,5 +15,17 @@
 
 API açarını və parolu GitHub-a yazmayın.
 
+## Arxa plan və kilid ekranı
+Parametrlər → Arxa plan “Hey Niko” → Yanılı → Yadda saxla. “Digər tətbiqlərin üstündə göstər” icazəsini verin.
+Xiaomi: tətbiq məlumatı → Batareya: məhdudiyyətsiz, Avtomatik başlama, Kilid ekranında göstər.
+
+## Enpe səsləri (türk dili)
+Render → Settings:
+Build: `pip install -r requirements.txt -r requirements-enpe.txt`
+Start: `gunicorn app:app --timeout 120`
+Sonra tətbiqdə Parametrlər → Səs → Enpe.
+Pulsuz planda çox gec danışa bilər. Əvvəlki səsə qayıtmaq üçün Səs → Kişi/Qadın.
+Səslər: Enpe AI TTS (Apache-2.0); vocoder Vocos (MIT); məlumat dəstləri CC BY 4.0.
+
 ## Bu versiyada yoxdur
-Kilidli ekranda dinləmə, üzən pəncərə, bildirişlər, Firebase, FREE/PRO, ödəniş, admin panel, şəkil/PDF, Gmail.
+üzən pəncərə, bildirişlər, Firebase, FREE/PRO, ödəniş, admin panel, şəkil/PDF, Gmail.
