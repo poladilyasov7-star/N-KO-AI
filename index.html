@@ -38,7 +38,7 @@ dialog input,dialog select,dialog textarea{width:100%;margin-top:4px}
   <button id="set">Parametrlər</button>
 </header>
 <button id="orb" aria-label="Danış və ya səsi dayandır"><canvas id="blob" width="440" height="440"></canvas></button>
-<div id="status">Danışmaq üçün dairəyə toxunun</div>
+<div id="status">Söhbət üçün dairəyə bir dəfə toxunun</div>
 <main id="chat" aria-live="polite"></main>
 <footer>
   <input id="q" placeholder="Mesaj yazın" autocomplete="off" aria-label="Mesaj">
@@ -55,6 +55,7 @@ dialog input,dialog select,dialog textarea{width:100%;margin-top:4px}
   <label>Səs<select id="gender"><option value="male">Kişi</option><option value="female">Qadın</option><option value="male-01">Yazgı kişi</option><option value="female-01">Yazgı qadın</option><option value="erkek_1">Enpe kişi 1</option><option value="erkek_2">Enpe kişi 2</option><option value="erkek_3">Enpe kişi 3</option><option value="erkek_4">Enpe kişi 4</option><option value="erkek_5">Enpe kişi 5</option><option value="kadin_1">Enpe qadın 1</option><option value="kadin_2">Enpe qadın 2</option><option value="kadin_3">Enpe qadın 3</option><option value="kadin_4">Enpe qadın 4</option></select></label>
   <label>Xarakter (küsmə, naz)<select id="character"><option value="1">Yanılı</option><option value="0">Sönülü</option></select></label>
   <label>Arxa plan və kilid ekranında “Hey Niko” (APK)<select id="bg"><option value="0">Sönülü</option><option value="1">Yanılı</option></select></label>
+  <label>Danışarkən sözünü kəsmək<select id="barge"><option value="1">Yanılı</option><option value="0">Sönülü</option></select></label>
   <label>Səs sürəti<input id="rate" type="range" min="0.6" max="1.8" step="0.1"></label>
   <label>Yaddaş (redaktə edə bilərsiniz)<textarea id="memory" rows="5"></textarea></label>
   <button id="save" class="go">Yadda saxla</button>
@@ -67,16 +68,61 @@ function load(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{retur
 function save(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{status("Yaddaşa yazmaq mümkün olmadı")}}
 const cfg=load("niko_cfg",{password:"",name:"",lang:"az-AZ",rate:1,memory:""});
 let history=load("niko_history",[]),busy=false,listening=false,speaking=false,wake=false,awaiting=false;
-// APK daxilində səsi Android tanıyır
-let shim=null;
-if(window.Niko){
-  window.SpeechRecognition=class{start(){shim=this;Niko.listen(this.lang,!wake)}abort(){Niko.stopListen()}};
-  window.onSpeech=t=>shim?.onresult({results:[[{transcript:t}]]});
-  window.onSpeechEnd=e=>{window.level=0;if(e)shim?.onerror({error:e});shim?.onend()};
-  window.onSpeakEnd=()=>{speaking=false;orb();resume()};
+// Öz mikrofonumuz: səsi özü yazır, susanda serverə göndərir (Google pəncərəsi və "bip" yoxdur)
+if(window.Niko)window.onSpeakEnd=()=>{speaking=false;orb();resume()};
+let stream=null,ac=null,an=null,buf=null,talk=false,over=0;
+async function openMic(){
+  if(stream)return;
+  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  ac=new AudioContext();an=ac.createAnalyser();an.fftSize=1024;buf=new Float32Array(1024);
+  ac.createMediaStreamSource(stream).connect(an);
 }
+function closeMic(){stream?.getTracks().forEach(t=>t.stop());ac?.close();stream=ac=an=null;window.level=0}
+function volume(){if(!an)return 0;an.getFloatTimeDomainData(buf);let s=0;for(const v of buf)s+=v*v;return Math.sqrt(s/buf.length)}
+class OwnRec{
+  async start(){
+    try{await openMic();await ac.resume()}catch{this.onerror({error:"not-allowed"});return this.onend()}
+    if(this.dead)return this.onend();
+    const chunks=[],r=this.r=new MediaRecorder(stream),t0=Date.now();
+    let started=0,last=0,peak=0,noise=.008;
+    r.ondataavailable=e=>chunks.push(e.data);
+    r.onstop=async()=>{
+      clearInterval(this.t);window.level=0;
+      if(!this.dead&&started)await this.send(new Blob(chunks,{type:r.mimeType}));
+      if(!wake&&!talk)closeMic();
+      this.onend();
+    };
+    r.start();
+    this.t=setInterval(()=>{
+      const v=volume(),now=Date.now();
+      window.level=Math.min(10,v*60);
+      if(v>Math.max(.02,noise*3)){started=started||now;last=now;peak=Math.max(peak,v)}
+      else if(!started)noise=noise*.9+v*.1;
+      if(started&&(now-last>900||now-started>20000)){window.loud=peak>.3;r.stop()}
+      else if(!started&&now-t0>8000)r.stop();
+    },60);
+  }
+  abort(){this.dead=true;if(this.r?.state==="recording")this.r.stop()}
+  async send(blob){
+    status("Anlayıram…");
+    const form=new FormData();
+    form.append("password",cfg.password);form.append("lang",cfg.lang);form.append("audio",blob,"a.webm");
+    try{
+      const r=await fetch("/api/stt",{method:"POST",body:form}),d=await r.json();
+      if(!r.ok)return this.onerror({error:d.error});
+      status("");
+      if(d.text&&!this.dead)this.onresult({results:[[{transcript:d.text}]]});
+    }catch{this.onerror({error:"bağlantı yoxdur"})}
+  }
+}
+// Sözünü kəsmək: NİKO danışarkən siz ucadan danışsanız, susub dinləyir
+setInterval(()=>{
+  if(!speaking||!talk||cfg.barge==="0"){over=0;return}
+  over=volume()>.12?over+1:0;
+  if(over>4){over=0;hush();resume()}
+},80);
 const clean=t=>t.replace(/^(CMD|MEM) .*$/gm,"").trim();
-const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+const SR=window.MediaRecorder&&navigator.mediaDevices?OwnRec:null;
 let rec=null;
 
 function status(t){$("status").textContent=t}
@@ -84,7 +130,7 @@ function orb(s){$("orb").className=s||""}
 function bubble(text,cls){const d=document.createElement("div");d.className="m "+cls;d.textContent=text;$("chat").append(d);$("chat").scrollTop=1e9}
 history.forEach(m=>bubble(clean(m.content)||"Əmr icra olundu.",m.role));
 
-function resume(){if(wake&&!busy&&!speaking&&!listening)setTimeout(listen,400)}
+function resume(){if((wake||talk)&&!busy&&!speaking&&!listening)setTimeout(listen,400)}
 function hush(){window.Niko?Niko.stopSpeak():window.speechSynthesis?.cancel();speaking=false;orb()}
 
 function speak(text){
@@ -156,13 +202,18 @@ function listen(){
   try{rec.start();listening=true;orb("listen");status(wake&&!awaiting?"“Hey Niko” deyin":"Dinləyirəm…")}catch{}
 }
 
-function setWake(on){wake=on;awaiting=false;$("wake").classList.toggle("on",on);if(on)listen();else{rec&&rec.abort();status("")}}
+function setWake(on){wake=on;talk=false;if(!on)closeMic();awaiting=false;$("wake").classList.toggle("on",on);if(on)listen();else{rec&&rec.abort();status("")}}
 
-$("orb").onclick=()=>{if(speaking){hush();resume()}else if(listening){setWake(false);rec.abort()}else{awaiting=true;listen()}};
+$("orb").onclick=()=>{
+  if(speaking){hush();resume()}
+  else if(talk){setWake(false);status("")}
+  else{if(wake)setWake(false);talk=true;listen()}
+};
 $("wake").onclick=()=>setWake(!wake);
 $("send").onclick=()=>send($("q").value);
 $("q").onkeydown=e=>{if(e.key==="Enter")send($("q").value)};
-const fields=["password","name","lang","color","rate","memory","gender","character","bg"];
+const fields=["password","name","lang","color","rate","memory","gender","character","bg","barge"];
+cfg.barge=cfg.barge||"1";
 cfg.gender=cfg.gender||"male";cfg.character=cfg.character||"1";cfg.bg=cfg.bg||"0";
 cfg.color=cfg.color||"#1e6bff";
 $("set").onclick=()=>{fields.forEach(f=>$(f).value=cfg[f]);$("dlg").showModal()};
@@ -183,7 +234,7 @@ speak=async text=>{
     audio.onended=()=>{speaking=false;orb();resume()};await audio.play();
   }catch{if(my===ticket)localSpeak(text)}
 };
-function awake(){awaiting=true;hush();listen()}
+function awake(){talk=true;awaiting=true;hush();listen()}
 
 // Canlı balon
 const g=$("blob").getContext("2d");let amp=4;

@@ -35,6 +35,19 @@ public class MainActivity extends Activity {
         web.getSettings().setMediaPlaybackRequiresUserGesture(false);
         pendingWake = getIntent().getBooleanExtra("wake", false);
         web.addJavascriptInterface(new Bridge(), "Niko");
+        web.setWebChromeClient(new WebChromeClient() {
+            // Mikrofon yalnız öz saytımıza verilir
+            @Override public void onPermissionRequest(PermissionRequest r) {
+                runOnUiThread(() -> {
+                    if (mic() && Uri.parse(home).getHost().equals(r.getOrigin().getHost()))
+                        r.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                    else {
+                        r.deny();
+                        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+                    }
+                });
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             // Yalnız öz saytımız tətbiqin içində açılır
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {

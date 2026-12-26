@@ -4,7 +4,7 @@ import edge_tts
 from flask import Flask, Response, request, jsonify, send_from_directory
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 200_000
+app.config["MAX_CONTENT_LENGTH"] = 3_000_000
 BASE = os.path.dirname(os.path.abspath(__file__))
 
 # provayder: (ünvan, açarın adı, standart model)
@@ -88,6 +88,33 @@ def tts():
         return fail("Səs yaradılmadı.", 502)
     return Response(audio, mimetype="audio/mpeg")
 
+@app.post("/api/stt")
+def stt():
+    password = os.getenv("APP_PASSWORD", "")
+    if not password or not hmac.compare_digest(request.form.get("password", "").encode(), password.encode()):
+        time.sleep(2)
+        return fail("Parol səhvdir.", 401)
+    audio, key = request.files.get("audio"), os.getenv("GROQ_API_KEY")
+    if not audio or not key:
+        return fail("Səs və ya GROQ_API_KEY yoxdur.", 400)
+    try:
+        r = requests.post(
+            "https://api.groq.com/openai/v1/audio/transcriptions",
+            headers={"Authorization": f"Bearer {key}"},
+            files={"file": ("a.webm", audio.stream, audio.mimetype)},
+            data={"model": os.getenv("STT_MODEL", "whisper-large-v3"), "temperature": "0",
+                  "language": request.form.get("lang", "az")[:2], "response_format": "verbose_json"},
+            timeout=20,
+        )
+        r.raise_for_status()
+        segments = r.json().get("segments", [])
+    except (requests.RequestException, ValueError) as e:
+        app.logger.error("STT: %s", e)
+        return fail("Səs tanınmadı.", 502)
+    # səssizlikdə uydurulan sözləri at
+    text = "".join(s["text"] for s in segments if s.get("no_speech_prob", 0) < 0.6).strip()
+    return jsonify(text=text)
+
 @app.post("/api/chat")
 def chat():
     data = request.get_json(silent=True)
@@ -129,6 +156,10 @@ def chat():
     system += (
         "\nSəni Fərid yaradıb: yaradıcın soruşulsa, Fərid de. Canlı insan kimi danış, sözlərdən istifadəçinin əhvalını anla. "
         "İstifadəçi özü haqqında qalıcı fakt deyəndə sonda ayrıca sətirdə 'MEM fakt' yaz (parol, kart və sağlamlıq məlumatı yazma)."
+    )
+    system += (
+        " Bu canlı səsli söhbətdir: danışıq dilində 1-3 qısa cümlə ilə cavab ver, yeri gələndə qarşı sual ver, emoji və siyahı yazma. "
+        "İnsan olub-olmadığın soruşulsa, süni intellekt olduğunu de."
     )
     if data.get("character"):
         system += " Sənə qışqıranda və ya kobud danışanda yüngülcə küs, zarafatla naz et, amma işi yenə gör, günahlandırma və tez barış."
