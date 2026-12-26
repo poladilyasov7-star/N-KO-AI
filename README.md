@@ -27,5 +27,12 @@ Sonra tətbiqdə Parametrlər → Səs → Enpe.
 Pulsuz planda çox gec danışa bilər. Əvvəlki səsə qayıtmaq üçün Səs → Kişi/Qadın.
 Səslər: Enpe AI TTS (Apache-2.0); vocoder Vocos (MIT); məlumat dəstləri CC BY 4.0.
 
+## Yazgı səsləri (ən təbii, türk dili)
+Render-in pulsuz planına sığmır, ona görə ayrıca işə salınır.
+1. Telefonda colab.research.google.com → yeni notebook → yazgi_colab.txt mətnini yapışdırıb işə salın.
+2. Çıxan https://....trycloudflare.com linkini Render → Environment → YAZGI_URL-ə yazın.
+3. Tətbiqdə Parametrlər → Səs → Yazgı.
+Colab bağlananda səs adi səsə qayıdır; növbəti dəfə yeni link yazılmalıdır. Linki heç kimə verməyin.
+
 ## Bu versiyada yoxdur
 üzən pəncərə, bildirişlər, Firebase, FREE/PRO, ödəniş, admin panel, şəkil/PDF, Gmail.

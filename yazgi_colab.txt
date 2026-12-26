@@ -1,0 +1,5 @@
+!pip install -q "yazgi-tts[hub] @ https://huggingface.co/erkamk/yazgi-tts-1/resolve/main/dist/yazgi_tts-0.1.0-py3-none-any.whl"
+import subprocess
+subprocess.Popen(["python", "-m", "yazgi_tts.serve", "--port", "8000"])
+!wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 && chmod +x cloudflared-linux-amd64
+!./cloudflared-linux-amd64 tunnel --url http://localhost:8000

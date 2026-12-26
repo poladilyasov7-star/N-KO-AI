@@ -66,7 +66,15 @@ def tts():
             return Response(enpe(text, choice), mimetype="audio/wav")
         except Exception as e:
             app.logger.error("Enpe: %s", e)  # alınmasa, adi səsə keçir
-    female = choice == "female" or choice.startswith("kadin")
+    yazgi = os.getenv("YAZGI_URL", "").rstrip("/")
+    if yazgi and choice in ("male-01", "female-01") and data.get("lang") in ("az-AZ", "tr-TR"):
+        try:
+            r = requests.post(yazgi + "/tts", json={"text": text.translate(TR_LETTERS), "voice": choice}, timeout=20)
+            r.raise_for_status()
+            return Response(r.content, mimetype="audio/wav")
+        except requests.RequestException as e:
+            app.logger.error("Yazgi: %s", e)  # alınmasa, adi səsə keçir
+    female = choice.startswith(("female", "kadin"))
     voice = VOICES.get(data.get("lang"), VOICES["az-AZ"])[1 if female else 0]
 
     async def make():
