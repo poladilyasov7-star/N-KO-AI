@@ -29,11 +29,13 @@ footer{display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bo
 dialog{background:#030a17;color:var(--text);border:1px solid var(--line);border-radius:16px;width:92%;max-width:420px}
 dialog label{display:block;margin:10px 0;font-size:14px}
 dialog input,dialog select,dialog textarea{width:100%;margin-top:4px}
+pre{overflow-x:auto;background:#000;padding:10px;border-radius:8px;white-space:pre;font-size:13px}
+.m img{width:100%;border-radius:10px;margin-top:6px}
 </style>
 </head>
 <body>
 <header>
-  <h1>NİKO AI</h1>
+  <h1>NİKO AI <small>v8</small></h1>
   <button id="wake">Hey Niko</button>
   <button id="set">Parametrlər</button>
 </header>
@@ -41,6 +43,7 @@ dialog input,dialog select,dialog textarea{width:100%;margin-top:4px}
 <div id="status">Söhbət üçün dairəyə bir dəfə toxunun</div>
 <main id="chat" aria-live="polite"></main>
 <footer>
+  <button id="attach" aria-label="Şəkil və ya fayl">+</button><input id="pick" type="file" hidden>
   <input id="q" placeholder="Mesaj yazın" autocomplete="off" aria-label="Mesaj">
   <button id="send" class="go">Göndər</button>
 </footer>
@@ -56,6 +59,7 @@ dialog input,dialog select,dialog textarea{width:100%;margin-top:4px}
   <label>Xarakter (küsmə, naz)<select id="character"><option value="1">Yanılı</option><option value="0">Sönülü</option></select></label>
   <label>Arxa plan və kilid ekranında “Hey Niko” (APK)<select id="bg"><option value="0">Sönülü</option><option value="1">Yanılı</option></select></label>
   <label>Danışarkən sözünü kəsmək<select id="barge"><option value="1">Yanılı</option><option value="0">Sönülü</option></select></label>
+  <label>Zəng və WhatsApp mesajını özü göndərsin<select id="auto"><option value="0">Sönülü (mən təsdiq edim)</option><option value="1">Yanılı</option></select></label>
   <label>Səs sürəti<input id="rate" type="range" min="0.6" max="1.8" step="0.1"></label>
   <label>Yaddaş (redaktə edə bilərsiniz)<textarea id="memory" rows="5"></textarea></label>
   <button id="save" class="go">Yadda saxla</button>
@@ -98,7 +102,7 @@ class OwnRec{
       window.level=Math.min(10,v*60);
       if(v>Math.max(.02,noise*3)){started=started||now;last=now;peak=Math.max(peak,v)}
       else if(!started)noise=noise*.9+v*.1;
-      if(started&&(now-last>900||now-started>20000)){window.loud=peak>.3;r.stop()}
+      if(started&&(now-last>1400||now-started>20000)){window.loud=peak>.3;r.stop()}
       else if(!started&&now-t0>8000)r.stop();
     },60);
   }
@@ -127,7 +131,7 @@ let rec=null;
 
 function status(t){$("status").textContent=t}
 function orb(s){$("orb").className=s||""}
-function bubble(text,cls){const d=document.createElement("div");d.className="m "+cls;d.textContent=text;$("chat").append(d);$("chat").scrollTop=1e9}
+function bubble(text,cls){const d=document.createElement("div");d.className="m "+cls;text.split(/```[\w+-]*\n?/).forEach((p,i)=>{if(!(i%2))return d.append(p);const c=document.createElement("pre"),b=document.createElement("button");c.textContent=p;b.textContent="Kopyala";b.onclick=()=>navigator.clipboard.writeText(p);d.append(c,b)});$("chat").append(d);$("chat").scrollTop=1e9}
 history.forEach(m=>bubble(clean(m.content)||"Əmr icra olundu.",m.role));
 
 function resume(){if((wake||talk)&&!busy&&!speaking&&!listening)setTimeout(listen,400)}
@@ -158,25 +162,29 @@ async function device(){
 }
 
 async function send(text){
-  text=text.trim();
+  const sent=file;
+  text=text.trim()||(sent?"Bunu analiz et.":"");
   if(!text||busy)return;
   if(!cfg.password){$("set").click();return}
-  busy=true;if(listening)rec.abort();hush();bubble(text,"user");$("q").value="";status("NİKO düşünür…");
+  busy=true;if(listening)rec.abort();hush();bubble((sent?"📎 "+sent.name+"\n":"")+text,"user");$("q").value="";status("NİKO düşünür…");
   const note=text.match(/^yadda saxla[:,]?\s*(.+)/i);
   if(note){cfg.memory=(cfg.memory+"\n"+note[1]).trim();save("niko_cfg",cfg)}
   const messages=[...history,{role:"user",content:text}].slice(-20);
   try{
     const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({phone:!!window.Niko,loud:!!window.loud,character:cfg.character!=="0",password:cfg.password,name:cfg.name,memory:cfg.memory,device:await device(),messages})});
+      body:JSON.stringify({file:sent,phone:!!window.Niko,loud:!!window.loud,character:cfg.character!=="0",password:cfg.password,name:cfg.name,memory:cfg.memory,device:await device(),messages})});
     const d=await r.json().catch(()=>({error:"Server cavab vermədi ("+r.status+")."}));
     if(!r.ok)throw new Error(d.error);
     history=[...messages,{role:"assistant",content:d.reply}].slice(-100);
     save("niko_history",history);
     window.loud=false;
-    for(const m of d.reply.matchAll(/^MEM (.+)$/gm))if(!cfg.memory.includes(m[1])){cfg.memory=(cfg.memory+"\n"+m[1]).trim().slice(-3000);save("niko_cfg",cfg)}
+    file=null;
+    if(!sent)for(const m of d.reply.matchAll(/^MEM (.+)$/gm))if(!cfg.memory.includes(m[1])){cfg.memory=(cfg.memory+"\n"+m[1]).trim().slice(-3000);save("niko_cfg",cfg)}
     let out=clean(d.reply);const c=d.reply.match(/^CMD (\{.*\})\s*$/m);
-    if(c&&window.Niko)out=(out+"\n"+Niko.run(c[1])).trim();
-    bubble(out,"assistant");status("");busy=false;speak(out);
+    let o=null;try{if(c&&!sent)o=JSON.parse(c[1])}catch{}
+    if(o?.a==="photo")photos(o.q);
+    else if(o&&window.Niko){o.auto=cfg.auto==="1";out=(out+"\n"+Niko.run(JSON.stringify(o))).trim()}
+    bubble(out,"assistant");status("");busy=false;speak(out.replace(/```[\s\S]*?```/g," Kod ekrandadır. "));
   }catch(e){
     busy=false;status("");$("q").value=text;
     bubble(e instanceof TypeError?"İnternet bağlantısını yoxlayın.":e.message,"err");resume();
@@ -212,12 +220,13 @@ $("orb").onclick=()=>{
 $("wake").onclick=()=>setWake(!wake);
 $("send").onclick=()=>send($("q").value);
 $("q").onkeydown=e=>{if(e.key==="Enter")send($("q").value)};
-const fields=["password","name","lang","color","rate","memory","gender","character","bg","barge"];
+const fields=["password","name","lang","color","rate","memory","gender","character","bg","barge","auto"];
+cfg.auto=cfg.auto||"0";
 cfg.barge=cfg.barge||"1";
 cfg.gender=cfg.gender||"male";cfg.character=cfg.character||"1";cfg.bg=cfg.bg||"0";
 cfg.color=cfg.color||"#1e6bff";
 $("set").onclick=()=>{fields.forEach(f=>$(f).value=cfg[f]);$("dlg").showModal()};
-$("save").onclick=()=>{fields.forEach(f=>cfg[f]=$(f).value);save("niko_cfg",cfg);$("dlg").close();window.Niko?.background(cfg.bg==="1",cfg.lang)};
+$("save").onclick=()=>{fields.forEach(f=>cfg[f]=$(f).value);save("niko_cfg",cfg);$("dlg").close();window.Niko?.background(cfg.bg==="1",cfg.lang,cfg.password)};
 $("clear").onclick=()=>{history=[];save("niko_history",history);$("chat").textContent="";$("dlg").close()};
 
 // Təbii səs serverdən, alınmasa telefonun səsi
@@ -234,7 +243,30 @@ speak=async text=>{
     audio.onended=()=>{speaking=false;orb();resume()};await audio.play();
   }catch{if(my===ticket)localSpeak(text)}
 };
-function awake(){talk=true;awaiting=true;hush();listen()}
+function awake(cmd){talk=true;hush();if(cmd)send(cmd);else{awaiting=true;listen()}}
+let file=null;
+$("attach").onclick=()=>$("pick").click();
+$("pick").onchange=async e=>{
+  const f=e.target.files[0];e.target.value="";if(!f)return;
+  const url=b=>new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result);r.readAsDataURL(b)});
+  if(f.type.startsWith("image/")){
+    const img=await createImageBitmap(f),k=Math.min(1,1280/Math.max(img.width,img.height)),cv=document.createElement("canvas");
+    cv.width=img.width*k;cv.height=img.height*k;cv.getContext("2d").drawImage(img,0,0,cv.width,cv.height);
+    file={name:f.name,image:cv.toDataURL("image/jpeg",.85)};
+  }else if(f.size>1500000)return status("Fayl çox böyükdür (1.5 MB-a qədər)");
+  else if(f.name.toLowerCase().endsWith(".pdf"))file={name:f.name,pdf:(await url(f)).split(",")[1]};
+  else file={name:f.name,text:(await f.text()).slice(0,20000)};
+  status("Əlavə olundu. Sualı yazın və ya Göndər basın.");
+};
+async function photos(q){
+  try{
+    const r=await fetch("https://commons.wikimedia.org/w/api.php?origin=*&format=json&action=query&generator=search&gsrnamespace=6&gsrlimit=3&prop=imageinfo&iiprop=url&iiurlwidth=500&gsrsearch="+encodeURIComponent("filetype:bitmap "+q));
+    const list=Object.values((await r.json()).query?.pages||{}),d=document.createElement("div");
+    d.className="m assistant";if(!list.length)d.textContent="Şəkil tapılmadı.";
+    list.forEach(x=>{const i=new Image();i.src=x.imageinfo[0].thumburl;i.alt=q;d.append(i)});
+    $("chat").append(d);$("chat").scrollTop=1e9;
+  }catch{status("Şəkil yüklənmədi")}
+}
 
 // Canlı balon
 const g=$("blob").getContext("2d");let amp=4;

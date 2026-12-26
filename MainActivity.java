@@ -20,10 +20,11 @@ import java.util.*;
 public class MainActivity extends Activity {
     WebView web;
     TextToSpeech tts;
-    SpeechRecognizer sr;
+    ValueCallback<Uri[]> picker;
+    boolean auto;
+    String pendingCmd = "";
     String home = "";
     boolean pendingWake;
-    float peak;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -34,8 +35,15 @@ public class MainActivity extends Activity {
         web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setMediaPlaybackRequiresUserGesture(false);
         pendingWake = getIntent().getBooleanExtra("wake", false);
+        pendingCmd = String.valueOf(getIntent().getStringExtra("cmd")).replace("null", "");
         web.addJavascriptInterface(new Bridge(), "Niko");
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> callback, FileChooserParams p) {
+                if (picker != null) picker.onReceiveValue(null);
+                picker = callback;
+                startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE), 7);
+                return true;
+            }
             // Mikrofon yalnız öz saytımıza verilir
             @Override public void onPermissionRequest(PermissionRequest r) {
                 runOnUiThread(() -> {
@@ -55,7 +63,7 @@ public class MainActivity extends Activity {
                 return !"https".equals(u.getScheme()) || !Uri.parse(home).getHost().equals(u.getHost());
             }
             @Override public void onPageFinished(WebView v, String url) {
-                if (pendingWake) { pendingWake = false; js("awake()"); }
+                if (pendingWake) { pendingWake = false; wake(pendingCmd); }
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                 if (r.isForMainFrame()) askUrl();
@@ -88,7 +96,11 @@ public class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
-        if (i.getBooleanExtra("wake", false)) js("awake()");
+        if (i.getBooleanExtra("wake", false)) wake(i.getStringExtra("cmd"));
+    }
+
+    void wake(String cmd) {
+        web.postDelayed(() -> js("awake(" + JSONObject.quote(cmd == null ? "" : cmd) + ")"), 600);
     }
 
     @Override protected void onStart() {
@@ -104,32 +116,13 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
-        if (result == RESULT_OK && data != null) {
-            ArrayList<String> l = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-            if (l != null && !l.isEmpty()) js("onSpeech(" + JSONObject.quote(l.get(0)) + ")");
+        if (code == 7 && picker != null) {
+            picker.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+            picker = null;
         }
     }
 
     boolean mic() { return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED; }
-
-    static SpeechRecognizer recognizer(Context c) {
-        for (ResolveInfo r : c.getPackageManager().queryIntentServices(new Intent("android.speech.RecognitionService"), 0))
-            if (r.serviceInfo.packageName.startsWith("com.google."))
-                return SpeechRecognizer.createSpeechRecognizer(c, new ComponentName(r.serviceInfo.packageName, r.serviceInfo.name));
-        return SpeechRecognizer.createSpeechRecognizer(c);
-    }
-
-    static Intent speech(String lang) {
-        return new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
-    }
-
-    @Override protected void onDestroy() {
-        tts.shutdown();
-        if (sr != null) sr.destroy();
-        super.onDestroy();
-    }
 
     static String norm(String s) {
         return s.toLowerCase(new Locale("az")).replace('ə', 'e').replace('ı', 'i').replace('ö', 'o').replace('ü', 'u')
@@ -164,7 +157,7 @@ public class MainActivity extends Activity {
         items.sort((x, y) -> score(y[0], query) - score(x[0], query));
         int best = score(items.get(0)[0], query);
         items.removeIf(x -> score(x[0], query) < best - 15);
-        if (items.size() == 1) { act.accept(items.get(0)[1]); return "Hazırdır: " + items.get(0)[0]; }
+        if (items.size() == 1 && (!auto || best >= 90)) { act.accept(items.get(0)[1]); return "Hazırdır: " + items.get(0)[0]; }
         String[] labels = new String[Math.min(items.size(), 8)];
         for (int i = 0; i < labels.length; i++) labels[i] = items.get(i)[0] + (items.get(i)[1].matches("[+\\d ()-]+") ? "  " + items.get(i)[1] : "");
         runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("Hansını?")
@@ -218,12 +211,9 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public void stopSpeak() { tts.stop(); }
 
-        @JavascriptInterface public void stopListen() {
-            runOnUiThread(() -> { if (sr != null) sr.cancel(); js("onSpeechEnd('')"); });
-        }
-
-        @JavascriptInterface public void background(boolean on, String lang) {
-            getSharedPreferences("bg", 0).edit().putBoolean("on", on).putString("lang", lang).apply();
+        @JavascriptInterface public void background(boolean on, String lang, String password) {
+            getSharedPreferences("bg", 0).edit().putBoolean("on", on).putString("lang", lang)
+                .putString("password", password).putString("url", home).apply();
             runOnUiThread(() -> {
                 Intent service = new Intent(MainActivity.this, WakeService.class);
                 if (!on) { stopService(service); return; }
@@ -234,45 +224,11 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface public void listen(String lang, boolean tap) {
-            runOnUiThread(() -> {
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
-                    js("onSpeechEnd('not-allowed')");
-                    return;
-                }
-                if (sr != null) sr.destroy();
-                peak = 0;
-                sr = recognizer(MainActivity.this);
-                sr.setRecognitionListener(new RecognitionListener() {
-                    public void onReadyForSpeech(Bundle p) {}
-                    public void onBeginningOfSpeech() {}
-                    public void onRmsChanged(float v) { peak = Math.max(peak, v); js("window.level=" + v); }
-                    public void onBufferReceived(byte[] x) {}
-                    public void onEndOfSpeech() {}
-                    public void onPartialResults(Bundle p) {}
-                    public void onEvent(int t, Bundle p) {}
-                    public void onError(int e) {
-                        boolean silent = e == 6 || e == 7;
-                        js("onSpeechEnd('" + (silent ? "" : "kod " + e) + "')");
-                        // Tanıyıcı işləməsə, sistemin səs pəncərəsi açılır
-                        if (!silent && tap) try { startActivityForResult(speech(lang), 5); } catch (Exception x) {}
-                    }
-                    public void onResults(Bundle r) {
-                        ArrayList<String> l = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                        js("window.loud=" + (peak > 9.5f));
-                        if (l != null && !l.isEmpty()) js("onSpeech(" + JSONObject.quote(l.get(0)) + ")");
-                        js("onSpeechEnd('')");
-                    }
-                });
-                sr.startListening(speech(lang));
-            });
-        }
-
         @JavascriptInterface public String run(String json) {
             try {
                 JSONObject c = new JSONObject(json);
                 String q = c.optString("q").trim();
+                auto = c.optBoolean("auto");
                 switch (c.getString("a")) {
                     case "flash":
                         CameraManager cm = (CameraManager) getSystemService(CAMERA_SERVICE);
@@ -296,12 +252,26 @@ public class MainActivity extends Activity {
                         return choose(apps, want, p -> startActivity(pm.getLaunchIntentForPackage(p)));
                     }
                     case "call":
-                        return contact(q, n -> view(Intent.ACTION_DIAL, "tel:" + Uri.encode(n)));
+                        boolean direct = auto && checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED;
+                        if (auto && !direct) requestPermissions(new String[]{Manifest.permission.CALL_PHONE}, 4);
+                        return contact(q, n -> view(direct ? Intent.ACTION_CALL : Intent.ACTION_DIAL, "tel:" + Uri.encode(n)));
                     case "whatsapp": {
                         String text = c.optString("text");
                         if (q.isEmpty()) { whatsapp("", text); return "WhatsApp açıldı."; }
-                        return contact(q, n -> whatsapp(n, text));
+                        boolean send = auto && SendService.ready;
+                        if (auto && !send) startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                        return contact(q, n -> {
+                            if (send) { SendService.expect = text; SendService.until = System.currentTimeMillis() + 10000; }
+                            whatsapp(n, text);
+                        });
                     }
+                    case "music":
+                        try {
+                            startActivity(new Intent("android.media.action.MEDIA_PLAY_FROM_SEARCH").putExtra(SearchManager.QUERY, q));
+                        } catch (Exception e) {
+                            view(Intent.ACTION_VIEW, "https://www.youtube.com/results?search_query=" + Uri.encode(q));
+                        }
+                        return "Musiqi açılır.";
                     case "alarm":
                         startActivity(new Intent(AlarmClock.ACTION_SET_ALARM)
                             .putExtra(AlarmClock.EXTRA_HOUR, c.getInt("h"))
