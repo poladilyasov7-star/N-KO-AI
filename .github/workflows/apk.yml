@@ -15,7 +15,7 @@ jobs:
       - name: Build
         run: |
           mkdir -p b/app/src/main/java/az/niko b/app/src/main/res/drawable
-          cp MainActivity.java b/app/src/main/java/az/niko/
+          cp MainActivity.java WakeService.java b/app/src/main/java/az/niko/
           cp AndroidManifest.xml b/app/src/main/
           cp icon-512.png b/app/src/main/res/drawable/icon.png
           cat > b/settings.gradle <<'G'
