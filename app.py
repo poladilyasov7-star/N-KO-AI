@@ -98,6 +98,20 @@ def tts():
             return Response(audio, mimetype="audio/wav", headers={"X-Voice": "Gemini"})
         except (requests.RequestException, ValueError, KeyError, IndexError) as e:
             app.logger.error("Gemini TTS: %s", e)
+    # ElevenLabs: pulsuz limit kiçikdir, ona görə yalnız qısa cavablar (500 simvola qədər)
+    eleven_key, eleven_voice = os.getenv("ELEVENLABS_API_KEY"), os.getenv("ELEVENLABS_VOICE_ID")
+    if choice == "eleven" and eleven_key and eleven_voice and len(text) <= 500:
+        try:
+            r = requests.post(
+                f"https://api.elevenlabs.io/v1/text-to-speech/{eleven_voice}",
+                headers={"xi-api-key": eleven_key},
+                json={"text": text, "model_id": os.getenv("ELEVENLABS_MODEL", "eleven_v3")},
+                timeout=20,
+            )
+            r.raise_for_status()
+            return Response(r.content, mimetype="audio/mpeg", headers={"X-Voice": "ElevenLabs"})
+        except requests.RequestException as e:
+            app.logger.error("ElevenLabs: %s %s", e, getattr(e.response, "text", "")[:300])
     female = choice.startswith(("female", "kadin"))
     voice = VOICES.get(data.get("lang"), VOICES["az-AZ"])[1 if female else 0]
 
