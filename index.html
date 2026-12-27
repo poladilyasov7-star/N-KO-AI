@@ -35,7 +35,7 @@ pre{overflow-x:auto;background:#000;padding:10px;border-radius:8px;white-space:p
 </head>
 <body>
 <header>
-  <h1>NİKO AI <small>v8</small></h1>
+  <h1>NİKO AI <small>v10</small></h1>
   <button id="wake">Hey Niko</button>
   <button id="set">Parametrlər</button>
 </header>
@@ -125,7 +125,7 @@ setInterval(()=>{
   over=volume()>.12?over+1:0;
   if(over>4){over=0;hush();resume()}
 },80);
-const clean=t=>t.replace(/^(CMD|MEM) .*$/gm,"").trim();
+const clean=t=>t.replace(/^(CMD|MEM|MOOD) .*$/gm,"").trim();
 const SR=window.MediaRecorder&&navigator.mediaDevices?OwnRec:null;
 let rec=null;
 
@@ -177,6 +177,7 @@ async function send(text){
     if(!r.ok)throw new Error(d.error);
     history=[...messages,{role:"assistant",content:d.reply}].slice(-100);
     save("niko_history",history);
+    mood=d.reply.match(/^MOOD (.+)$/m)?.[1]||"";
     window.loud=false;
     file=null;
     if(!sent)for(const m of d.reply.matchAll(/^MEM (.+)$/gm))if(!cfg.memory.includes(m[1])){cfg.memory=(cfg.memory+"\n"+m[1]).trim().slice(-3000);save("niko_cfg",cfg)}
@@ -226,22 +227,22 @@ cfg.barge=cfg.barge||"1";
 cfg.gender=cfg.gender||"male";cfg.character=cfg.character||"1";cfg.bg=cfg.bg||"0";
 cfg.color=cfg.color||"#1e6bff";
 $("set").onclick=()=>{fields.forEach(f=>$(f).value=cfg[f]);$("dlg").showModal()};
-$("save").onclick=()=>{fields.forEach(f=>cfg[f]=$(f).value);save("niko_cfg",cfg);$("dlg").close();window.Niko?.background(cfg.bg==="1",cfg.lang,cfg.password)};
+$("save").onclick=()=>{fields.forEach(f=>cfg[f]=$(f).value);save("niko_cfg",cfg);$("dlg").close();window.Niko?.background(cfg.bg==="1",cfg.lang,cfg.password,JSON.stringify({auto:cfg.auto==="1",name:cfg.name,memory:cfg.memory,gender:cfg.gender}))};
 $("clear").onclick=()=>{history=[];save("niko_history",history);$("chat").textContent="";$("dlg").close()};
 
 // Təbii səs serverdən, alınmasa telefonun səsi
-let audio=null,ticket=0;
+let audio=null,ticket=0,mood="";
 const localSpeak=speak,localHush=hush;
 hush=()=>{ticket++;if(audio){audio.pause();audio=null}localHush()};
 speak=async text=>{
   hush();const my=ticket;speaking=true;orb("speak");
   try{
-    const r=await fetch("/api/tts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:cfg.password,lang:cfg.lang,gender:cfg.gender,text})});
+    const r=await fetch("/api/tts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:cfg.password,lang:cfg.lang,gender:cfg.gender,mood,text})});
     if(!r.ok)throw 0;
-    const blob=await r.blob();if(my!==ticket)return;
+    status("Səs: "+(r.headers.get("X-Voice")||"server"));const blob=await r.blob();if(my!==ticket)return;
     audio=new Audio(URL.createObjectURL(blob));audio.playbackRate=+cfg.rate;
     audio.onended=()=>{speaking=false;orb();resume()};await audio.play();
-  }catch{if(my===ticket)localSpeak(text)}
+  }catch{if(my===ticket){status("Server səsi alınmadı, telefonun səsi işləyir");localSpeak(text)}}
 };
 function awake(cmd){talk=true;hush();if(cmd)send(cmd);else{awaiting=true;listen()}}
 let file=null;
@@ -253,6 +254,9 @@ $("pick").onchange=async e=>{
     const img=await createImageBitmap(f),k=Math.min(1,1280/Math.max(img.width,img.height)),cv=document.createElement("canvas");
     cv.width=img.width*k;cv.height=img.height*k;cv.getContext("2d").drawImage(img,0,0,cv.width,cv.height);
     file={name:f.name,image:cv.toDataURL("image/jpeg",.85)};
+  }else if(f.type.startsWith("audio/")){
+    if(f.size>5000000)return status("Səs faylı çox böyükdür (5 MB-a qədər)");
+    file={name:f.name,audio:(await url(f)).split(",")[1]};
   }else if(f.size>1500000)return status("Fayl çox böyükdür (1.5 MB-a qədər)");
   else if(f.name.toLowerCase().endsWith(".pdf"))file={name:f.name,pdf:(await url(f)).split(",")[1]};
   else file={name:f.name,text:(await f.text()).slice(0,20000)};
@@ -263,7 +267,10 @@ async function photos(q){
     const r=await fetch("https://commons.wikimedia.org/w/api.php?origin=*&format=json&action=query&generator=search&gsrnamespace=6&gsrlimit=3&prop=imageinfo&iiprop=url&iiurlwidth=500&gsrsearch="+encodeURIComponent("filetype:bitmap "+q));
     const list=Object.values((await r.json()).query?.pages||{}),d=document.createElement("div");
     d.className="m assistant";if(!list.length)d.textContent="Şəkil tapılmadı.";
-    list.forEach(x=>{const i=new Image();i.src=x.imageinfo[0].thumburl;i.alt=q;d.append(i)});
+    list.forEach(x=>{
+      const u=x.imageinfo[0].thumburl,i=new Image(),b=document.createElement("button");i.src=u;i.alt=q;b.textContent="Yüklə";
+      b.onclick=()=>window.Niko?status(Niko.download(u)):window.open(x.imageinfo[0].url);d.append(i,b);
+    });
     $("chat").append(d);$("chat").scrollTop=1e9;
   }catch{status("Şəkil yüklənmədi")}
 }

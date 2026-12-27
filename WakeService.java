@@ -5,6 +5,13 @@ import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.media.*;
 import android.os.*;
+import java.util.ArrayDeque;
+import org.json.JSONArray;
+import android.view.animation.*;
+import android.view.*;
+import android.provider.Settings;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.PixelFormat;
 import java.io.*;
 import java.net.*;
 import java.nio.*;
@@ -17,6 +24,12 @@ public class WakeService extends Service {
     static volatile boolean paused = true;
     private volatile boolean running = true;
     private PowerManager.WakeLock lock;
+    private AudioRecord mic;
+    private View orb;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final JSONArray history = new JSONArray();
+    private volatile boolean active; // oyandıqdan sonra "Niko" demədən danışmaq olur
+    private long last, ping;
 
     @Override public void onCreate() {
         getSystemService(NotificationManager.class).createNotificationChannel(
@@ -38,17 +51,24 @@ public class WakeService extends Service {
     }
 
     private void listen() {
-        AudioRecord mic = null;
         short[] chunk = new short[1600]; // 0.1 saniyə
         ByteArrayOutputStream pcm = new ByteArrayOutputStream();
-        byte[] previous = new byte[0];
+        ArrayDeque<byte[]> previous = new ArrayDeque<>();
         double noise = 300;
         int length = 0, quiet = 0;
         while (running) {
+            // Pulsuz server yatmasın deyə hər 10 dəqiqədən bir oyaq saxlanır
+            if (System.currentTimeMillis() - ping > 600000) {
+                ping = System.currentTimeMillis();
+                new Thread(() -> {
+                    try { new URL(prefs().getString("url", "")).openStream().close(); } catch (Exception ignored) {}
+                }).start();
+            }
             try {
                 if (paused) {
                     if (mic != null) { mic.release(); mic = null; }
                     pcm.reset(); length = 0;
+                    if (active) stopTalk();
                     Thread.sleep(500);
                     continue;
                 }
@@ -65,8 +85,15 @@ public class WakeService extends Service {
                 double rms = Math.sqrt(sum / n);
                 boolean loud = rms > Math.max(700, noise * 3);
                 if (length == 0) {
-                    if (!loud) { noise = noise * 0.95 + rms * 0.05; previous = b.array(); continue; }
-                    pcm.write(previous);
+                    if (!loud) {
+                        noise = noise * 0.95 + rms * 0.05;
+                        previous.add(b.array());
+                        if (previous.size() > 4) previous.poll(); // ilk söz kəsilməsin
+                        if (active && System.currentTimeMillis() - last > 10000) stopTalk();
+                        continue;
+                    }
+                    for (byte[] old : previous) pcm.write(old);
+                    previous.clear();
                     quiet = 0;
                 }
                 pcm.write(b.array());
@@ -78,49 +105,164 @@ public class WakeService extends Service {
                 }
             } catch (Exception e) {
                 pcm.reset(); length = 0;
+                getSystemService(NotificationManager.class).notify(1, note("Xəta: " + e.getMessage()));
             }
         }
         if (mic != null) mic.release();
     }
 
-    private void field(DataOutputStream out, String name, String value) throws IOException {
+    private void field(ByteArrayOutputStream out, String name, String value) throws IOException {
         out.write(("------niko\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n").getBytes("UTF-8"));
     }
 
-    private void check(byte[] pcm) throws Exception {
-        SharedPreferences p = getSharedPreferences("bg", 0);
-        HttpURLConnection c = (HttpURLConnection) new URL(p.getString("url", "") + "/api/stt").openConnection();
+    private SharedPreferences prefs() { return getSharedPreferences("bg", 0); }
+
+    private byte[] post(String path, String type, byte[] body) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(prefs().getString("url", "") + path).openConnection();
         c.setDoOutput(true);
         c.setConnectTimeout(10000);
-        c.setReadTimeout(25000);
-        c.setRequestProperty("Content-Type", "multipart/form-data; boundary=----niko");
-        try (DataOutputStream out = new DataOutputStream(c.getOutputStream())) {
-            field(out, "password", p.getString("password", ""));
-            field(out, "lang", p.getString("lang", "az-AZ"));
-            out.write("------niko\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n".getBytes("UTF-8"));
-            ByteBuffer h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
-            h.put("RIFF".getBytes()).putInt(36 + pcm.length).put("WAVEfmt ".getBytes()).putInt(16)
-                .putShort((short) 1).putShort((short) 1).putInt(16000).putInt(32000)
-                .putShort((short) 2).putShort((short) 16).put("data".getBytes()).putInt(pcm.length);
-            out.write(h.array());
-            out.write(pcm);
-            out.write("\r\n------niko--\r\n".getBytes("UTF-8"));
+        c.setReadTimeout(40000);
+        c.setRequestProperty("Content-Type", type);
+        try (OutputStream o = c.getOutputStream()) { o.write(body); }
+        try (InputStream in = c.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            int n;
+            while ((n = in.read(buffer)) > 0) out.write(buffer, 0, n);
+            return out.toByteArray();
         }
-        try (Scanner s = new Scanner(c.getInputStream(), "UTF-8")) {
-            String text = new JSONObject(s.useDelimiter("\\A").next()).optString("text");
-            if (text.isEmpty() || paused) return;
-            getSystemService(NotificationManager.class).notify(1, note("Eşitdim: " + text));
+    }
+
+    private void check(byte[] pcm) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        field(out, "password", prefs().getString("password", ""));
+        field(out, "lang", prefs().getString("lang", "az-AZ"));
+        out.write("------niko\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n".getBytes("UTF-8"));
+        ByteBuffer h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
+        h.put("RIFF".getBytes()).putInt(36 + pcm.length).put("WAVEfmt ".getBytes()).putInt(16)
+            .putShort((short) 1).putShort((short) 1).putInt(16000).putInt(32000)
+            .putShort((short) 2).putShort((short) 16).put("data".getBytes()).putInt(pcm.length);
+        out.write(h.array());
+        out.write(pcm);
+        out.write("\r\n------niko--\r\n".getBytes("UTF-8"));
+        String text = new JSONObject(new String(post("/api/stt", "multipart/form-data; boundary=----niko", out.toByteArray()), "UTF-8")).optString("text");
+        if (text.isEmpty() || paused) return;
+        getSystemService(NotificationManager.class).notify(1, note("Eşitdim: " + text));
+        if (!active) {
             Matcher m = Pattern.compile("(ni[ckq]+o|нико)", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(text);
-            if (m.find()) {
-                String command = text.substring(m.end()).replaceFirst("^[^\\p{L}\\p{N}]+", "");
-                startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    .putExtra("wake", true).putExtra("cmd", command));
-            }
+            if (!m.find()) return;
+            text = text.substring(m.end()).replaceFirst("^[^\\p{L}\\p{N}]+", "");
+            active = true;
+            showBubble(true);
+            if (text.isEmpty()) { speak("Eşidirəm", ""); return; }
         }
+        converse(text);
+    }
+
+    private void converse(String command) throws Exception {
+        last = System.currentTimeMillis();
+        JSONObject extra = new JSONObject(prefs().getString("extra", "{}"));
+        history.put(new JSONObject().put("role", "user").put("content", command));
+        while (history.length() > 10) history.remove(0);
+        JSONObject body = new JSONObject().put("password", prefs().getString("password", "")).put("phone", true)
+            .put("character", true).put("name", extra.optString("name")).put("memory", extra.optString("memory"))
+            .put("messages", history);
+        String reply = new JSONObject(new String(post("/api/chat", "application/json", body.toString().getBytes("UTF-8")), "UTF-8")).getString("reply");
+        history.put(new JSONObject().put("role", "assistant").put("content", reply));
+        String say = reply.replaceAll("(?m)^(CMD|MEM|MOOD) .*$", "").trim();
+        Matcher mood = Pattern.compile("(?m)^MOOD (.+)$").matcher(reply);
+        Matcher cmd = Pattern.compile("(?m)^CMD (\\{.*\\})\\s*$").matcher(reply);
+        if (reply.contains("```")) { open(command); return; }
+        if (cmd.find()) {
+            JSONObject o = new JSONObject(cmd.group(1)).put("auto", extra.optBoolean("auto"));
+            // Android kilidli ekranda başqa tətbiq açmağa icazə vermir
+            if (getSystemService(KeyguardManager.class).isKeyguardLocked()
+                    && o.optString("a").matches("app|whatsapp|share|map|search|music|photo")) {
+                speak("Bunun üçün əvvəlcə ekranın kilidini açın.", "");
+                return;
+            }
+            MainActivity app = MainActivity.self;
+            if (app == null || o.optString("a").equals("photo")) { open(command); return; }
+            String result = app.bridge.run(o.toString());
+            if (result.startsWith("Ekrandan")) open("");
+            say = (say + " " + result).trim();
+        }
+        speak(say, mood.find() ? mood.group(1) : "");
+    }
+
+    private void open(String command) {
+        stopTalk();
+        startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("wake", true).putExtra("cmd", command));
+    }
+
+    private void speak(String text, String mood) throws Exception {
+        if (text.isEmpty()) return;
+        if (mic != null) { mic.release(); mic = null; } // öz səsini eşitməsin
+        JSONObject body = new JSONObject().put("password", prefs().getString("password", ""))
+            .put("lang", prefs().getString("lang", "az-AZ")).put("mood", mood).put("text", text)
+            .put("gender", new JSONObject(prefs().getString("extra", "{}")).optString("gender", "male"));
+        File file = new File(getCacheDir(), "say");
+        try (FileOutputStream o = new FileOutputStream(file)) {
+            o.write(post("/api/tts", "application/json", body.toString().getBytes("UTF-8")));
+        }
+        MediaPlayer player = new MediaPlayer();
+        try {
+            player.setDataSource(file.getPath());
+            player.prepare();
+            player.start();
+            pulse(220);
+            while (player.isPlaying() && active && !paused) Thread.sleep(100);
+        } finally {
+            player.release();
+            pulse(800);
+            last = System.currentTimeMillis();
+        }
+    }
+
+    private void stopTalk() { active = false; showBubble(false); }
+
+    // Başqa tətbiqlərin üstündə üzən kiçik balon; toxunanda bağlanır
+    private void showBubble(boolean show) {
+        ui.post(() -> {
+            WindowManager wm = getSystemService(WindowManager.class);
+            if (show && orb == null && Settings.canDrawOverlays(this)) {
+                float d = getResources().getDisplayMetrics().density;
+                GradientDrawable g = new GradientDrawable();
+                g.setShape(GradientDrawable.OVAL);
+                g.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+                g.setGradientRadius(45 * d);
+                g.setGradientCenter(0.35f, 0.3f);
+                g.setColors(new int[]{0xffffffff, 0xff1e6bff, 0xff06183d});
+                orb = new View(this);
+                orb.setBackground(g);
+                orb.setOnClickListener(v -> stopTalk());
+                WindowManager.LayoutParams p = new WindowManager.LayoutParams((int) (72 * d), (int) (72 * d),
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+                p.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+                wm.addView(orb, p);
+                pulse(800);
+            } else if (!show && orb != null) {
+                orb.clearAnimation();
+                wm.removeView(orb);
+                orb = null;
+            }
+        });
+    }
+
+    private void pulse(int ms) {
+        ui.post(() -> {
+            if (orb == null) return;
+            ScaleAnimation a = new ScaleAnimation(0.85f, 1.05f, 0.85f, 1.05f, Animation.RELATIVE_TO_SELF, 0.5f, Animation.RELATIVE_TO_SELF, 0.5f);
+            a.setDuration(ms);
+            a.setRepeatMode(Animation.REVERSE);
+            a.setRepeatCount(Animation.INFINITE);
+            orb.startAnimation(a);
+        });
     }
 
     @Override public void onDestroy() {
         running = false;
+        stopTalk();
         if (lock != null && lock.isHeld()) lock.release();
     }
 

@@ -4,7 +4,7 @@ import edge_tts
 from flask import Flask, Response, request, jsonify, send_from_directory
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 3_000_000
+app.config["MAX_CONTENT_LENGTH"] = 8_000_000
 BASE = os.path.dirname(os.path.abspath(__file__))
 
 # provayder: (ünvan, açarın adı, standart model)
@@ -52,6 +52,24 @@ def enpe(text, voice):
         with open(path, "rb") as f:
             return f.read()
 
+# Gemini səsi: ən insani, Azərbaycan dilini dəstəkləyir, pulsuz limiti var
+GEMINI_VOICES = {"male": "Achird", "female": "Sulafat"}
+
+def gemini_tts(text, voice, mood):
+    part = {"text": text}
+    if mood:
+        part["speech_metadata"] = {"style": mood}
+    model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
+    r = requests.post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        headers={"x-goog-api-key": os.getenv("GEMINI_API_KEY")},
+        json={"contents": [{"role": "user", "parts": [part]}],
+              "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": {"voice": voice}}}},
+        timeout=12,
+    )
+    r.raise_for_status()
+    return base64.b64decode(r.json()["candidates"][0]["content"]["parts"][0]["inlineData"]["data"])
+
 @app.post("/api/tts")
 def tts():
     data = request.get_json(silent=True) or {}
@@ -74,6 +92,12 @@ def tts():
             return Response(r.content, mimetype="audio/wav")
         except requests.RequestException as e:
             app.logger.error("Yazgi: %s", e)  # alınmasa, adi səsə keçir
+    if os.getenv("GEMINI_API_KEY") and choice in GEMINI_VOICES:
+        try:
+            audio = gemini_tts(text, GEMINI_VOICES[choice], str(data.get("mood", ""))[:100])
+            return Response(audio, mimetype="audio/wav", headers={"X-Voice": "Gemini"})
+        except (requests.RequestException, ValueError, KeyError, IndexError) as e:
+            app.logger.error("Gemini TTS: %s", e)
     female = choice.startswith(("female", "kadin"))
     voice = VOICES.get(data.get("lang"), VOICES["az-AZ"])[1 if female else 0]
 
@@ -86,7 +110,7 @@ def tts():
     except Exception as e:
         app.logger.error("TTS: %s", e)
         return fail("Səs yaradılmadı.", 502)
-    return Response(audio, mimetype="audio/mpeg")
+    return Response(audio, mimetype="audio/mpeg", headers={"X-Voice": "Microsoft"})
 
 @app.post("/api/stt")
 def stt():
@@ -173,13 +197,15 @@ def chat():
         'Nümunə şəkil istənsə və ya gərək olsa, ayrıca sətirdə yaz: CMD {"a":"photo","q":"ingiliscə axtarış sözü"}.'
     )
 
+    system += " Cavabın sonunda ayrıca sətirdə 'MOOD <ingiliscə qısa səs tonu>' yaz, məsələn: MOOD warm and cheerful."
+
     if data.get("phone"):
         system += (
             "\nTelefon əmri istənərsə, qısa cavabdan sonra ayrıca sətirdə bir əmr yaz: CMD {JSON}. Növlər: "
             '{"a":"flash","on":true}, {"a":"app","q":"tətbiq adı"}, {"a":"call","q":"kontakt və ya nömrə"}, '
             '{"a":"whatsapp","q":"kontakt","text":"mesaj"}, {"a":"alarm","h":7,"m":0,"text":""}, '
             '{"a":"timer","s":60,"text":""}, {"a":"event","title":"","start":"2027-01-31T14:00"}, '
-            '{"a":"music","q":"mahnı və ya ifaçı"}, {"a":"map","q":"yaxın apteklər"}, {"a":"search","q":""}. '
+            '{"a":"music","q":"mahnı və ya ifaçı"}, {"a":"sms","q":"kontakt","text":"mesaj"}, {"a":"share","q":"telegram","text":"mesaj"}, {"a":"map","q":"yaxın apteklər"}, {"a":"search","q":""}. '
             "Hava, valyuta, uçuş kimi canlı məlumat üçün search işlət. q-da adı şəkilçisiz yaz (Anama -> Ana). Əmr istənməyibsə CMD yazma."
         )
     else:
@@ -195,6 +221,19 @@ def chat():
             last["content"] = [{"type": "text", "text": last["content"]}, {"type": "image_url", "image_url": {"url": image}}]
         else:
             body = str(attachment.get("text", ""))
+            if attachment.get("audio"):
+                try:
+                    ext = os.path.splitext(str(data["file"].get("name", "")))[1].lower() or ".mp3"
+                    r = requests.post(
+                        "https://api.groq.com/openai/v1/audio/transcriptions",
+                        headers={"Authorization": f"Bearer {os.getenv('GROQ_API_KEY')}"},
+                        files={"file": ("a" + ext, base64.b64decode(attachment["audio"]))},
+                        data={"model": "whisper-large-v3"}, timeout=20,
+                    )
+                    r.raise_for_status()
+                    body = "Səs yazısında deyilənlər: " + r.json()["text"]
+                except (requests.RequestException, ValueError, KeyError):
+                    return fail("Səs faylı oxunmadı.", 400)
             if attachment.get("pdf"):
                 try:
                     from pypdf import PdfReader

@@ -11,6 +11,7 @@ import android.os.*;
 import android.provider.*;
 import android.speech.*;
 import android.speech.tts.*;
+import android.telephony.SmsManager;
 import android.webkit.*;
 import android.widget.EditText;
 import org.json.JSONObject;
@@ -22,12 +23,15 @@ public class MainActivity extends Activity {
     TextToSpeech tts;
     ValueCallback<Uri[]> picker;
     boolean auto;
+    static MainActivity self;
+    final Bridge bridge = new Bridge();
     String pendingCmd = "";
     String home = "";
     boolean pendingWake;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        self = this;
         web = new WebView(this);
         web.setBackgroundColor(0xff000000);
         setContentView(web);
@@ -36,7 +40,7 @@ public class MainActivity extends Activity {
         web.getSettings().setMediaPlaybackRequiresUserGesture(false);
         pendingWake = getIntent().getBooleanExtra("wake", false);
         pendingCmd = String.valueOf(getIntent().getStringExtra("cmd")).replace("null", "");
-        web.addJavascriptInterface(new Bridge(), "Niko");
+        web.addJavascriptInterface(bridge, "Niko");
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> callback, FileChooserParams p) {
                 if (picker != null) picker.onReceiveValue(null);
@@ -123,6 +127,12 @@ public class MainActivity extends Activity {
     }
 
     boolean mic() { return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED; }
+
+    @Override protected void onDestroy() {
+        self = null;
+        tts.shutdown();
+        super.onDestroy();
+    }
 
     static String norm(String s) {
         return s.toLowerCase(new Locale("az")).replace('ə', 'e').replace('ı', 'i').replace('ö', 'o').replace('ü', 'u')
@@ -211,17 +221,30 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public void stopSpeak() { tts.stop(); }
 
-        @JavascriptInterface public void background(boolean on, String lang, String password) {
+        @JavascriptInterface public void background(boolean on, String lang, String password, String extra) {
             getSharedPreferences("bg", 0).edit().putBoolean("on", on).putString("lang", lang)
-                .putString("password", password).putString("url", home).apply();
+                .putString("password", password).putString("extra", extra).putString("url", home).apply();
             runOnUiThread(() -> {
                 Intent service = new Intent(MainActivity.this, WakeService.class);
                 if (!on) { stopService(service); return; }
                 if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 3);
                 if (mic()) startForegroundService(service);
+                if (!getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()))
+                    view(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:" + getPackageName());
                 if (!Settings.canDrawOverlays(MainActivity.this))
                     view(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:" + getPackageName());
             });
+        }
+
+        @JavascriptInterface public String download(String url) {
+            try {
+                if (!url.startsWith("https://")) return "Yüklənmədi.";
+                ((DownloadManager) getSystemService(DOWNLOAD_SERVICE)).enqueue(new DownloadManager.Request(Uri.parse(url))
+                    .addRequestHeader("User-Agent", "NikoAI/1.0")
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "niko-" + System.currentTimeMillis() + ".jpg"));
+                return "Yüklənir: Downloads qovluğu.";
+            } catch (Exception e) { return "Yüklənmədi."; }
         }
 
         @JavascriptInterface public String run(String json) {
@@ -264,6 +287,25 @@ public class MainActivity extends Activity {
                             if (send) { SendService.expect = text; SendService.until = System.currentTimeMillis() + 10000; }
                             whatsapp(n, text);
                         });
+                    }
+                    case "sms": {
+                        String body = c.optString("text");
+                        boolean smsDirect = auto && checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED;
+                        if (auto && !smsDirect) requestPermissions(new String[]{Manifest.permission.SEND_SMS}, 6);
+                        return contact(q, n -> {
+                            if (smsDirect) {
+                                SmsManager sms = SmsManager.getDefault();
+                                sms.sendMultipartTextMessage(n, null, sms.divideMessage(body), null, null);
+                            } else startActivity(new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(n))).putExtra("sms_body", body));
+                        });
+                    }
+                    case "share": { // Telegram, Instagram və s.: mətn hazırlanır, söhbəti siz seçirsiniz
+                        Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, c.optString("text"));
+                        String k = norm(q);
+                        if (k.startsWith("teleq") || k.startsWith("teleg")) share.setPackage("org.telegram.messenger");
+                        if (k.startsWith("insta")) share.setPackage("com.instagram.android");
+                        try { startActivity(share); } catch (Exception e) { startActivity(Intent.createChooser(share.setPackage(null), "Göndər")); }
+                        return "Söhbəti seçin.";
                     }
                     case "music":
                         try {
