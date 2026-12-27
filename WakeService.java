@@ -99,7 +99,7 @@ public class WakeService extends Service {
                 pcm.write(b.array());
                 length++;
                 quiet = loud ? 0 : quiet + 1;
-                if (quiet >= 12 || length >= 120) {
+                if (quiet >= 8 || length >= 120) {
                     if (length - quiet >= 3) check(pcm.toByteArray());
                     pcm.reset(); length = 0;
                 }
@@ -135,6 +135,7 @@ public class WakeService extends Service {
     private void check(byte[] pcm) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         field(out, "password", prefs().getString("password", ""));
+        if (!active) field(out, "fast", "1");
         field(out, "lang", prefs().getString("lang", "az-AZ"));
         out.write("------niko\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n".getBytes("UTF-8"));
         ByteBuffer h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
@@ -153,7 +154,13 @@ public class WakeService extends Service {
             text = text.substring(m.end()).replaceFirst("^[^\\p{L}\\p{N}]+", "");
             active = true;
             showBubble(true);
-            if (text.isEmpty()) { speak("Eşidirəm", ""); return; }
+            if (text.isEmpty()) { // serveri gözləmədən dərhal siqnal
+                ToneGenerator tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 90);
+                tone.startTone(ToneGenerator.TONE_PROP_ACK, 200);
+                ui.postDelayed(tone::release, 500);
+                last = System.currentTimeMillis();
+                return;
+            }
         }
         converse(text);
     }
@@ -176,7 +183,7 @@ public class WakeService extends Service {
             JSONObject o = new JSONObject(cmd.group(1)).put("auto", extra.optBoolean("auto"));
             // Android kilidli ekranda başqa tətbiq açmağa icazə vermir
             if (getSystemService(KeyguardManager.class).isKeyguardLocked()
-                    && o.optString("a").matches("app|whatsapp|share|map|search|music|photo")) {
+                    && o.optString("a").matches("app|whatsapp|share|map|search|music|photo|tap")) {
                 speak("Bunun üçün əvvəlcə ekranın kilidini açın.", "");
                 return;
             }

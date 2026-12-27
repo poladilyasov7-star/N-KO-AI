@@ -1,4 +1,4 @@
-import os, re, io, base64, time, hmac, asyncio, tempfile, threading
+import os, re, json, io, base64, time, hmac, asyncio, tempfile, threading
 import requests
 import edge_tts
 from flask import Flask, Response, request, jsonify, send_from_directory
@@ -13,6 +13,19 @@ PROVIDERS = {
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY", ""),
     "openai": ("https://api.openai.com/v1/chat/completions", "OPENAI_API_KEY", ""),
 }
+
+def add_video(match):
+    # Musiqi özü başlasın deyə YouTube videosunun ID-si tapılır
+    try:
+        cmd = json.loads(match.group(1))
+        r = requests.get("https://www.youtube.com/results", params={"search_query": cmd.get("q", "")},
+                         headers={"User-Agent": "Mozilla/5.0"}, cookies={"CONSENT": "YES+1"}, timeout=5)
+        found = re.search(r'"videoId":"([\w-]{11})"', r.text)
+        if found:
+            cmd["v"] = found.group(1)
+        return "CMD " + json.dumps(cmd, ensure_ascii=False)
+    except (ValueError, requests.RequestException):
+        return match.group(0)
 
 def fail(msg, code):
     return jsonify(error=msg), code
@@ -100,12 +113,14 @@ def tts():
             app.logger.error("Gemini TTS: %s", e)
     # ElevenLabs: pulsuz limit kiçikdir, ona görə yalnız qısa cavablar (500 simvola qədər)
     eleven_key, eleven_voice = os.getenv("ELEVENLABS_API_KEY"), os.getenv("ELEVENLABS_VOICE_ID")
-    if choice == "eleven" and eleven_key and eleven_voice and len(text) <= 500:
+    mood = str(data.get("mood", ""))[:30]
+    if choice == "eleven" and eleven_key and eleven_voice:
+        short = text if len(text) <= 500 else text[:500].rsplit(" ", 1)[0]
         try:
             r = requests.post(
                 f"https://api.elevenlabs.io/v1/text-to-speech/{eleven_voice}",
                 headers={"xi-api-key": eleven_key},
-                json={"text": text, "model_id": os.getenv("ELEVENLABS_MODEL", "eleven_v3")},
+                json={"text": f"[{mood}] {short}" if mood else short, "model_id": os.getenv("ELEVENLABS_MODEL", "eleven_v3")},
                 timeout=20,
             )
             r.raise_for_status()
@@ -116,7 +131,9 @@ def tts():
     voice = VOICES.get(data.get("lang"), VOICES["az-AZ"])[1 if female else 0]
 
     async def make():
-        stream = edge_tts.Communicate(text, voice).stream()
+        rate, pitch = {"happy": ("+8%", "+8Hz"), "excited": ("+14%", "+12Hz"), "sad": ("-10%", "-8Hz"),
+                       "calm": ("-5%", "-2Hz"), "sulky": ("-6%", "+4Hz")}.get(str(data.get("mood", "")), ("+0%", "+0Hz"))
+        stream = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch).stream()
         return b"".join([c["data"] async for c in stream if c["type"] == "audio"])
 
     try:
@@ -140,7 +157,7 @@ def stt():
             "https://api.groq.com/openai/v1/audio/transcriptions",
             headers={"Authorization": f"Bearer {key}"},
             files={"file": ("a.wav" if (audio.filename or "").endswith(".wav") else "a.webm", audio.stream, audio.mimetype)},
-            data={"model": os.getenv("STT_MODEL", "whisper-large-v3"), "temperature": "0",
+            data={"model": "whisper-large-v3-turbo" if request.form.get("fast") else os.getenv("STT_MODEL", "whisper-large-v3"), "temperature": "0",
                   "prompt": "Hey Niko. WhatsApp mesajı yaz, zəng et, mahnı aç.",
                   "language": request.form.get("lang", "az")[:2], "response_format": "verbose_json"},
             timeout=20,
@@ -211,7 +228,7 @@ def chat():
         'Nümunə şəkil istənsə və ya gərək olsa, ayrıca sətirdə yaz: CMD {"a":"photo","q":"ingiliscə axtarış sözü"}.'
     )
 
-    system += " Cavabın sonunda ayrıca sətirdə 'MOOD <ingiliscə qısa səs tonu>' yaz, məsələn: MOOD warm and cheerful."
+    system += " Cavabın sonunda ayrıca sətirdə 'MOOD <happy|excited|sad|calm|sulky>' yaz. Duyğulu danış: sevinəndə sevin, kədərlənəndə şəfqətli ol, zarafata gül."
 
     if data.get("phone"):
         system += (
@@ -219,7 +236,7 @@ def chat():
             '{"a":"flash","on":true}, {"a":"app","q":"tətbiq adı"}, {"a":"call","q":"kontakt və ya nömrə"}, '
             '{"a":"whatsapp","q":"kontakt","text":"mesaj"}, {"a":"alarm","h":7,"m":0,"text":""}, '
             '{"a":"timer","s":60,"text":""}, {"a":"event","title":"","start":"2027-01-31T14:00"}, '
-            '{"a":"music","q":"mahnı və ya ifaçı"}, {"a":"sms","q":"kontakt","text":"mesaj"}, {"a":"share","q":"telegram","text":"mesaj"}, {"a":"map","q":"yaxın apteklər"}, {"a":"search","q":""}. '
+            '{"a":"screen","do":"home|back|recents|notifications|quick|lock|screenshot|up|down|left|right"}, {"a":"tap","q":"ekrandakı düymənin yazısı"}, {"a":"music","q":"mahnı və ya ifaçı"}, {"a":"sms","q":"kontakt","text":"mesaj"}, {"a":"share","q":"telegram","text":"mesaj"}, {"a":"map","q":"yaxın apteklər"}, {"a":"search","q":""}. '
             "Hava, valyuta, uçuş kimi canlı məlumat üçün search işlət. q-da adı şəkilçisiz yaz (Anama -> Ana). Əmr istənməyibsə CMD yazma."
         )
     else:
@@ -261,7 +278,8 @@ def chat():
         r = requests.post(
             url,
             headers={"Authorization": f"Bearer {key}"},
-            json={"model": model, "messages": [{"role": "system", "content": system}] + history},
+            json={"model": model, "messages": [{"role": "system", "content": system}] + history,
+                  **({"reasoning_effort": "low"} if model.startswith("openai/gpt-oss") else {})},
             timeout=25,
         )
     except requests.Timeout:
@@ -279,6 +297,7 @@ def chat():
     except (ValueError, KeyError, IndexError, TypeError):
         return fail("AI-dan anlaşılmayan cavab gəldi.", 502)
     reply = re.sub(r"<think>.*?</think>", "", reply or "", flags=re.S).strip()
+    reply = re.sub(r'^CMD (\{.*"music".*\})\s*$', add_video, reply, flags=re.M)
     return jsonify(reply=reply or "Boş cavab gəldi, yenidən yazın.")
 
 if __name__ == "__main__":

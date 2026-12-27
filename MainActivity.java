@@ -115,7 +115,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onStop() {
         super.onStop();
-        js("setWake(false)");
+        js("setWake(false);hush()"); // arxa plana keçəndə iki səs qarışmasın
         WakeService.paused = false;
     }
 
@@ -307,7 +307,19 @@ public class MainActivity extends Activity {
                         try { startActivity(share); } catch (Exception e) { startActivity(Intent.createChooser(share.setPackage(null), "Göndər")); }
                         return "Söhbəti seçin.";
                     }
+                    case "screen":
+                    case "tap":
+                        if (SendService.self == null) {
+                            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                            return "NİKO ekran idarəsi xidmətini yandırın.";
+                        }
+                        boolean done = c.getString("a").equals("tap") ? SendService.self.tap(q) : SendService.self.act(c.optString("do"));
+                        return done ? "Oldu." : "Alınmadı.";
                     case "music":
+                        if (!c.optString("v").isEmpty()) { // videonu birbaşa açır, özü başlayır
+                            view(Intent.ACTION_VIEW, "https://www.youtube.com/watch?v=" + c.optString("v"));
+                            return "Musiqi açılır.";
+                        }
                         try {
                             startActivity(new Intent("android.media.action.MEDIA_PLAY_FROM_SEARCH").putExtra(SearchManager.QUERY, q));
                         } catch (Exception e) {

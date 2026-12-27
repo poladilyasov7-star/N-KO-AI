@@ -35,7 +35,7 @@ pre{overflow-x:auto;background:#000;padding:10px;border-radius:8px;white-space:p
 </head>
 <body>
 <header>
-  <h1>NİKO AI <small>v11</small></h1>
+  <h1>NİKO AI <small>v12</small></h1>
   <button id="wake">Hey Niko</button>
   <button id="set">Parametrlər</button>
 </header>
@@ -134,7 +134,7 @@ function orb(s){$("orb").className=s||""}
 function bubble(text,cls){const d=document.createElement("div");d.className="m "+cls;text.split(/```[\w+-]*\n?/).forEach((p,i)=>{if(!(i%2))return d.append(p);const c=document.createElement("pre"),b=document.createElement("button");c.textContent=p;b.textContent="Kopyala";b.onclick=()=>navigator.clipboard.writeText(p);d.append(c,b)});$("chat").append(d);$("chat").scrollTop=1e9}
 history.forEach(m=>bubble(clean(m.content)||"Əmr icra olundu.",m.role));
 
-function resume(){if((wake||talk)&&!busy&&!speaking&&!listening)setTimeout(listen,400)}
+function resume(){if((wake||talk)&&!busy&&!speaking&&!listening)setTimeout(listen,600)}
 function hush(){window.Niko?Niko.stopSpeak():window.speechSynthesis?.cancel();speaking=false;orb()}
 
 function speak(text){
@@ -223,7 +223,7 @@ $("send").onclick=()=>send($("q").value);
 $("q").onkeydown=e=>{if(e.key==="Enter")send($("q").value)};
 const fields=["password","name","lang","color","rate","memory","gender","character","bg","barge","auto"];
 cfg.auto=cfg.auto||"0";
-cfg.barge=cfg.barge||"1";
+if(!cfg.v12){cfg.barge="0";cfg.v12=1} // öz səsini eşidib qarışdırmasın
 cfg.gender=cfg.gender||"male";cfg.character=cfg.character||"1";cfg.bg=cfg.bg||"0";
 cfg.color=cfg.color||"#1e6bff";
 $("set").onclick=()=>{fields.forEach(f=>$(f).value=cfg[f]);$("dlg").showModal()};
