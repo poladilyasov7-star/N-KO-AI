@@ -35,7 +35,7 @@ pre{overflow-x:auto;background:#000;padding:10px;border-radius:8px;white-space:p
 </head>
 <body>
 <header>
-  <h1>NİKO AI <small>v12</small></h1>
+  <h1>NİKO AI <small>v13</small></h1>
   <button id="wake">Hey Niko</button>
   <button id="set">Parametrlər</button>
 </header>
@@ -55,7 +55,7 @@ pre{overflow-x:auto;background:#000;padding:10px;border-radius:8px;white-space:p
     <option value="az-AZ">Azərbaycan</option><option value="tr-TR">Türk</option><option value="en-US">English</option><option value="ru-RU">Русский</option><option value="ar-SA">العربية</option>
   </select></label>
   <label>Balonun rəngi<select id="color"><option value="#1e6bff">Mavi</option><option value="#ff10c0">Çəhrayı</option><option value="#12c977">Yaşıl</option><option value="#8b3dff">Bənövşəyi</option></select></label>
-  <label>Səs<select id="gender"><option value="male">Kişi</option><option value="female">Qadın</option><option value="eleven">ElevenLabs</option><option value="male-01">Yazgı kişi</option><option value="female-01">Yazgı qadın</option><option value="erkek_1">Enpe kişi 1</option><option value="erkek_2">Enpe kişi 2</option><option value="erkek_3">Enpe kişi 3</option><option value="erkek_4">Enpe kişi 4</option><option value="erkek_5">Enpe kişi 5</option><option value="kadin_1">Enpe qadın 1</option><option value="kadin_2">Enpe qadın 2</option><option value="kadin_3">Enpe qadın 3</option><option value="kadin_4">Enpe qadın 4</option></select></label>
+  <label>Səs<select id="gender"><option value="male">Kişi</option><option value="female">Qadın</option><option value="eleven">ElevenLabs</option><option value="phone">Telefonun öz səsi (serversiz)</option><option value="male-01">Yazgı kişi</option><option value="female-01">Yazgı qadın</option><option value="erkek_1">Enpe kişi 1</option><option value="erkek_2">Enpe kişi 2</option><option value="erkek_3">Enpe kişi 3</option><option value="erkek_4">Enpe kişi 4</option><option value="erkek_5">Enpe kişi 5</option><option value="kadin_1">Enpe qadın 1</option><option value="kadin_2">Enpe qadın 2</option><option value="kadin_3">Enpe qadın 3</option><option value="kadin_4">Enpe qadın 4</option></select></label>
   <label>Xarakter (küsmə, naz)<select id="character"><option value="1">Yanılı</option><option value="0">Sönülü</option></select></label>
   <label>Arxa plan və kilid ekranında “Hey Niko” (APK)<select id="bg"><option value="0">Sönülü</option><option value="1">Yanılı</option></select></label>
   <label>Danışarkən sözünü kəsmək<select id="barge"><option value="1">Yanılı</option><option value="0">Sönülü</option></select></label>
@@ -63,6 +63,8 @@ pre{overflow-x:auto;background:#000;padding:10px;border-radius:8px;white-space:p
   <label>Səs sürəti<input id="rate" type="range" min="0.6" max="1.8" step="0.1"></label>
   <label>Yaddaş (redaktə edə bilərsiniz)<textarea id="memory" rows="5"></textarea></label>
   <button id="save" class="go">Yadda saxla</button>
+  <button id="test">Səs testi</button>
+  <div id="report" style="white-space:pre-wrap;font-size:14px"></div>
   <button id="clear">Söhbəti sil</button>
 </dialog>
 
@@ -100,7 +102,7 @@ class OwnRec{
     this.t=setInterval(()=>{
       const v=volume(),now=Date.now();
       window.level=Math.min(10,v*60);
-      if(v>Math.max(.02,noise*3)){started=started||now;last=now;peak=Math.max(peak,v)}
+      if(v>Math.max(.012,noise*2.5)){started=started||now;last=now;peak=Math.max(peak,v)}
       else if(!started)noise=noise*.9+v*.1;
       if(started&&(now-last>1400||now-started>20000)){window.loud=peak>.3;r.stop()}
       else if(!started&&now-t0>8000)r.stop();
@@ -235,6 +237,7 @@ let audio=null,ticket=0,mood="";
 const localSpeak=speak,localHush=hush;
 hush=()=>{ticket++;if(audio){audio.pause();audio=null}localHush()};
 speak=async text=>{
+  if(cfg.gender==="phone")return localSpeak(text);
   hush();const my=ticket;speaking=true;orb("speak");
   try{
     const r=await fetch("/api/tts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:cfg.password,lang:cfg.lang,gender:cfg.gender,mood,text})});
@@ -274,6 +277,26 @@ async function photos(q){
     $("chat").append(d);$("chat").scrollTop=1e9;
   }catch{status("Şəkil yüklənmədi")}
 }
+
+// Səs testi: hansı hissənin işləmədiyini göstərir
+$("test").onclick=async()=>{
+  const log=t=>$("report").textContent+=t+"\n",wait=ms=>new Promise(r=>setTimeout(r,ms));
+  $("report").textContent="";fields.forEach(f=>cfg[f]=$(f).value);
+  setWake(false);hush();await wait(300); // söhbəti dayandırıb sınayır
+  try{
+    await openMic();await ac.resume();let max=0;log("Mikrofon: 3 saniyə danışın…");
+    const t=setInterval(()=>max=Math.max(max,volume()),60);await wait(3000);clearInterval(t);closeMic();
+    log("Mikrofon səviyyəsi "+(max*100).toFixed(1)+(max<.012?" ✗ səs gəlmir":" ✓"));
+  }catch(e){log("Mikrofon ✗ "+e.name)}
+  if(cfg.gender!=="phone")try{
+    const r=await fetch("/api/tts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:cfg.password,lang:cfg.lang,gender:cfg.gender,text:"Salam, mən Nikoyam."})});
+    if(!r.ok)throw new Error((await r.json()).error);
+    log("Server səsi: "+r.headers.get("X-Voice")+" ✓ "+(r.headers.get("X-Voice-Error")||""));
+    await new Audio(URL.createObjectURL(await r.blob())).play();await wait(3000);
+  }catch(e){log("Server səsi ✗ "+e.message)}
+  log("İndi telefonun səsi oxuyur. Eşitmirsinizsə, media səsini və telefonun “Mətni nitqə çevirmə” ayarını yoxlayın.");
+  if(window.Niko)Niko.speak("Salam, bu telefonun səsidir.",cfg.lang,1);else speechSynthesis.speak(new SpeechSynthesisUtterance("Salam"));
+};
 
 // Canlı balon
 const g=$("blob").getContext("2d");let amp=4;

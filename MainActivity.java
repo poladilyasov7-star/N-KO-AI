@@ -213,7 +213,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void speak(String text, String lang, float rate) {
-            if (tts.setLanguage(Locale.forLanguageTag(lang)) < 0) tts.setLanguage(Locale.forLanguageTag("tr-TR"));
+            if (tts.setLanguage(Locale.forLanguageTag(lang)) < 0 && tts.setLanguage(Locale.forLanguageTag("tr-TR")) < 0)
+                tts.setLanguage(Locale.getDefault()); // heç biri yoxdursa, səssiz qalmasın
             tts.setSpeechRate(rate);
             if (text.length() > 3900) text = text.substring(0, 3900);
             if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "niko") != TextToSpeech.SUCCESS) js("onSpeakEnd()");

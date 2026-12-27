@@ -91,6 +91,7 @@ def tts():
         time.sleep(2)
         return fail("Parol səhvdir.", 401)
     text = str(data.get("text", ""))[:2000]
+    errors = []  # səs alınmayanda səbəbi tətbiqə göstərilir
     choice = str(data.get("gender", ""))
     if choice.startswith(("erkek_", "kadin_")) and data.get("lang") in ("az-AZ", "tr-TR") and len(text) <= 600:
         try:
@@ -111,6 +112,7 @@ def tts():
             return Response(audio, mimetype="audio/wav", headers={"X-Voice": "Gemini"})
         except (requests.RequestException, ValueError, KeyError, IndexError) as e:
             app.logger.error("Gemini TTS: %s", e)
+            errors.append(f"Gemini {getattr(getattr(e, 'response', None), 'status_code', 'xeta')}")
     # ElevenLabs: pulsuz limit kiçikdir, ona görə yalnız qısa cavablar (500 simvola qədər)
     eleven_key, eleven_voice = os.getenv("ELEVENLABS_API_KEY"), os.getenv("ELEVENLABS_VOICE_ID")
     mood = str(data.get("mood", ""))[:30]
@@ -127,6 +129,9 @@ def tts():
             return Response(r.content, mimetype="audio/mpeg", headers={"X-Voice": "ElevenLabs"})
         except requests.RequestException as e:
             app.logger.error("ElevenLabs: %s %s", e, getattr(e.response, "text", "")[:300])
+            errors.append(f"ElevenLabs {getattr(e.response, 'status_code', 'offline')}")
+    if choice == "eleven" and not (eleven_key and eleven_voice):
+        errors.append("ElevenLabs: Render-de acar ve ya VOICE_ID yoxdur")
     female = choice.startswith(("female", "kadin"))
     voice = VOICES.get(data.get("lang"), VOICES["az-AZ"])[1 if female else 0]
 
@@ -140,8 +145,8 @@ def tts():
         audio = asyncio.run(asyncio.wait_for(make(), 20))
     except Exception as e:
         app.logger.error("TTS: %s", e)
-        return fail("Səs yaradılmadı.", 502)
-    return Response(audio, mimetype="audio/mpeg", headers={"X-Voice": "Microsoft"})
+        return fail(f"Səs yaradılmadı. Microsoft: {type(e).__name__}. {'; '.join(errors)}", 502)
+    return Response(audio, mimetype="audio/mpeg", headers={"X-Voice": "Microsoft", "X-Voice-Error": "; ".join(errors)})
 
 @app.post("/api/stt")
 def stt():

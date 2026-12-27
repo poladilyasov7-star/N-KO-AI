@@ -5,6 +5,7 @@ import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.media.*;
 import android.os.*;
+import android.speech.tts.TextToSpeech;
 import java.util.ArrayDeque;
 import org.json.JSONArray;
 import android.view.animation.*;
@@ -30,6 +31,7 @@ public class WakeService extends Service {
     private final JSONArray history = new JSONArray();
     private volatile boolean active; // oyandıqdan sonra "Niko" demədən danışmaq olur
     private long last, ping;
+    private TextToSpeech phone;
 
     @Override public void onCreate() {
         getSystemService(NotificationManager.class).createNotificationChannel(
@@ -40,6 +42,7 @@ public class WakeService extends Service {
         } catch (Exception e) { stopSelf(); return; }
         lock = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "niko:wake");
         lock.acquire();
+        phone = new TextToSpeech(this, status -> {});
         new Thread(this::listen).start();
     }
 
@@ -202,6 +205,18 @@ public class WakeService extends Service {
             .putExtra("wake", true).putExtra("cmd", command));
     }
 
+    // Server səsi alınmasa (və ya seçilibsə) telefonun öz səsi ilə danışır
+    private void speakPhone(String text) throws InterruptedException {
+        if (phone.setLanguage(java.util.Locale.forLanguageTag(prefs().getString("lang", "az-AZ"))) < 0
+                && phone.setLanguage(java.util.Locale.forLanguageTag("tr-TR")) < 0)
+            phone.setLanguage(java.util.Locale.getDefault());
+        phone.speak(text, TextToSpeech.QUEUE_FLUSH, null, "wake");
+        Thread.sleep(600);
+        while (phone.isSpeaking() && active && !paused) Thread.sleep(100);
+        if (!active || paused) phone.stop();
+        last = System.currentTimeMillis();
+    }
+
     private void speak(String text, String mood) throws Exception {
         if (text.isEmpty()) return;
         if (mic != null) { mic.release(); mic = null; } // öz səsini eşitməsin
@@ -209,9 +224,10 @@ public class WakeService extends Service {
             .put("lang", prefs().getString("lang", "az-AZ")).put("mood", mood).put("text", text)
             .put("gender", new JSONObject(prefs().getString("extra", "{}")).optString("gender", "male"));
         File file = new File(getCacheDir(), "say");
+        if (body.getString("gender").equals("phone")) { speakPhone(text); return; }
         try (FileOutputStream o = new FileOutputStream(file)) {
             o.write(post("/api/tts", "application/json", body.toString().getBytes("UTF-8")));
-        }
+        } catch (IOException e) { speakPhone(text); return; }
         MediaPlayer player = new MediaPlayer();
         try {
             player.setDataSource(file.getPath());
@@ -270,6 +286,7 @@ public class WakeService extends Service {
     @Override public void onDestroy() {
         running = false;
         stopTalk();
+        if (phone != null) phone.shutdown();
         if (lock != null && lock.isHeld()) lock.release();
     }
 
