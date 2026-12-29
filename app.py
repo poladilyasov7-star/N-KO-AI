@@ -1,4 +1,4 @@
-import os, re, json, io, base64, time, hmac, asyncio, tempfile, threading
+import os, re, json, wave, io, base64, time, hmac, asyncio, tempfile, threading
 import requests
 import edge_tts
 from flask import Flask, Response, request, jsonify, send_from_directory
@@ -83,6 +83,50 @@ def gemini_tts(text, voice, mood):
     r.raise_for_status()
     return base64.b64decode(r.json()["candidates"][0]["content"]["parts"][0]["inlineData"]["data"])
 
+# OpenAI səsi: Realtime API (köhnə tts modelləri 6 yanvar 2027-də bağlanır). Ödənişlidir.
+OPENAI_VOICES = {"openai-m": "cedar", "openai-f": "marin"}
+
+def openai_tts(text, voice, mood):
+    import websocket  # websocket-client
+    model = os.getenv("OPENAI_TTS_MODEL", "gpt-realtime-2.1-mini")
+    ws = websocket.create_connection(f"wss://api.openai.com/v1/realtime?model={model}",
+                                     header=[f"Authorization: Bearer {os.getenv('OPENAI_API_KEY')}"], timeout=12)
+    try:
+        rules = ("You are a text to speech reader. Read the user's text aloud exactly as written, word for word, "
+                 "with a natural native accent. Do not answer it, comment on it, add, skip or change any word.")
+        if mood:
+            rules += f" Sound {mood}."
+        for event in (
+            {"type": "session.update", "session": {"type": "realtime", "output_modalities": ["audio"],
+                                                   "instructions": rules, "audio": {"output": {"voice": voice}}}},
+            {"type": "conversation.item.create", "item": {"type": "message", "role": "user",
+                                                          "content": [{"type": "input_text", "text": text}]}},
+            {"type": "response.create"},
+        ):
+            ws.send(json.dumps(event))
+        pcm, deadline = bytearray(), time.time() + 22
+        while time.time() < deadline:
+            e = json.loads(ws.recv())
+            kind = e.get("type", "")
+            if kind in ("response.output_audio.delta", "response.audio.delta"):
+                pcm += base64.b64decode(e["delta"])
+            elif kind in ("error", "response.done"):
+                err = e.get("error") or ((e.get("response") or {}).get("status_details") or {}).get("error")
+                if err:
+                    raise RuntimeError(err.get("code") or err.get("type") or "error")
+                break
+        if not pcm:
+            raise RuntimeError("no_audio")
+    finally:
+        ws.close()
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:  # 24 kHz PCM -> WAV
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        w.writeframes(bytes(pcm))
+    return out.getvalue()
+
 @app.post("/api/tts")
 def tts():
     data = request.get_json(silent=True) or {}
@@ -132,7 +176,18 @@ def tts():
             errors.append(f"ElevenLabs {getattr(e.response, 'status_code', 'offline')}")
     if choice == "eleven" and not (eleven_key and eleven_voice):
         errors.append("ElevenLabs: Render-de acar ve ya VOICE_ID yoxdur")
-    female = choice.startswith(("female", "kadin"))
+    if choice in OPENAI_VOICES:
+        if not os.getenv("OPENAI_API_KEY"):
+            errors.append("OpenAI: Render-de OPENAI_API_KEY yoxdur")
+        else:
+            try:
+                audio = openai_tts(text, OPENAI_VOICES[choice], str(data.get("mood", ""))[:30])
+                return Response(audio, mimetype="audio/wav", headers={"X-Voice": "OpenAI"})
+            except Exception as e:
+                app.logger.error("OpenAI TTS: %s", e)
+                reason = getattr(e, "status_code", None) or str(e)
+                errors.append("OpenAI " + str(reason).encode("ascii", "ignore").decode()[:60].replace("\n", " "))
+    female = choice.startswith(("female", "kadin", "openai-f"))
     voice = VOICES.get(data.get("lang"), VOICES["az-AZ"])[1 if female else 0]
 
     async def make():
