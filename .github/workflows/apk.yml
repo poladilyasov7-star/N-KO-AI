@@ -12,6 +12,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.9'
+      - name: Imza acari
+        env:
+          KEY: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          mkdir -p ~/.android out
+          if [ -n "$KEY" ]; then
+            echo "$KEY" | base64 -d > ~/.android/debug.keystore
+          else
+            keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname CN=NikoAI
+            base64 -w0 ~/.android/debug.keystore > out/KEYSTORE_B64.txt
+          fi
       - name: Build
         run: |
           mkdir -p b/app/src/main/java/az/niko b/app/src/main/res/drawable b/app/src/main/res/xml
@@ -29,11 +40,20 @@ jobs:
           android {
             namespace 'az.niko'
             compileSdk 34
-            defaultConfig { applicationId 'az.niko.ai'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+            defaultConfig { applicationId 'az.niko.ai'; minSdk 26; targetSdk 34; versionCode ${{ github.run_number }}; versionName '1.0' }
           }
           G
           cd b && gradle assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../niko-full.apk
+          sed -i '/<service android:name=".SendService"/,/<\/service>/d; /SEND_SMS/d' app/src/main/AndroidManifest.xml
+          gradle assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../niko-safe.apk
       - uses: actions/upload-artifact@v5
         with:
           name: niko-apk
-          path: b/app/build/outputs/apk/debug/app-debug.apk
+          path: niko-*.apk
+      - if: ${{ hashFiles('out/KEYSTORE_B64.txt') != '' }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: niko-key
+          path: out/KEYSTORE_B64.txt
