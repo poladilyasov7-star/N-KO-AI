@@ -1,4 +1,4 @@
-import os, re, json, wave, io, base64, time, hmac, asyncio, tempfile, threading
+import os, re, json, wave, io, base64, time, hmac, asyncio
 import requests
 import edge_tts
 from flask import Flask, Response, request, jsonify, send_from_directory
@@ -79,39 +79,6 @@ VOICES = {  # (kişi, qadın)
     "ar-SA": ("ar-SA-HamedNeural", "ar-SA-ZariyahNeural"),
 }
 
-# Enpe AI TTS (Apache-2.0, türk səsləri). Modeldə ə, q, x, w hərfləri yoxdur.
-TR_LETTERS = str.maketrans({"ə": "e", "Ə": "E", "q": "g", "Q": "G", "x": "h", "X": "H", "w": "v", "W": "V"})
-_enpe, _enpe_lock = None, threading.Lock()
-
-def enpe(text, voice):
-    global _enpe
-    from enpe_tts import EnpeTTS
-    with _enpe_lock, tempfile.TemporaryDirectory() as folder:
-        if _enpe is None:
-            _enpe = EnpeTTS(mode="turbo6")
-        path = os.path.join(folder, "a.wav")
-        _enpe.save(text.translate(TR_LETTERS), path, voice=voice)
-        with open(path, "rb") as f:
-            return f.read()
-
-# Gemini səsi: ən insani, Azərbaycan dilini dəstəkləyir, pulsuz limiti var
-GEMINI_VOICES = {"male": "Achird", "female": "Sulafat"}
-
-def gemini_tts(text, voice, mood):
-    part = {"text": text}
-    if mood:
-        part["speech_metadata"] = {"style": mood}
-    model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
-    r = requests.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        headers={"x-goog-api-key": os.getenv("GEMINI_API_KEY")},
-        json={"contents": [{"role": "user", "parts": [part]}],
-              "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": {"voice": voice}}}},
-        timeout=12,
-    )
-    r.raise_for_status()
-    return base64.b64decode(r.json()["candidates"][0]["content"]["parts"][0]["inlineData"]["data"])
-
 # OpenAI səsi: Realtime API (köhnə tts modelləri 6 yanvar 2027-də bağlanır). Ödənişlidir.
 OPENAI_VOICES = {"openai-m": "cedar", "openai-f": "marin"}
 
@@ -166,19 +133,6 @@ def tts():
     text = str(data.get("text", ""))[:2000]
     errors = []  # səs alınmayanda səbəbi tətbiqə göstərilir
     choice = str(data.get("gender", ""))
-    if choice.startswith(("erkek_", "kadin_")) and data.get("lang") in ("az-AZ", "tr-TR") and len(text) <= 600:
-        try:
-            return Response(enpe(text, choice), mimetype="audio/wav")
-        except Exception as e:
-            app.logger.error("Enpe: %s", e)  # alınmasa, adi səsə keçir
-    yazgi = os.getenv("YAZGI_URL", "").rstrip("/")
-    if yazgi and choice in ("male-01", "female-01") and data.get("lang") in ("az-AZ", "tr-TR"):
-        try:
-            r = requests.post(yazgi + "/tts", json={"text": text.translate(TR_LETTERS), "voice": choice}, timeout=20)
-            r.raise_for_status()
-            return Response(r.content, mimetype="audio/wav")
-        except requests.RequestException as e:
-            app.logger.error("Yazgi: %s", e)  # alınmasa, adi səsə keçir
     if os.getenv("GEMINI_API_KEY") and choice in GEMINI_VOICES:
         try:
             audio = gemini_tts(text, GEMINI_VOICES[choice], str(data.get("mood", ""))[:100])
@@ -216,7 +170,7 @@ def tts():
                 app.logger.error("OpenAI TTS: %s", e)
                 reason = getattr(e, "status_code", None) or str(e)
                 errors.append("OpenAI " + str(reason).encode("ascii", "ignore").decode()[:60].replace("\n", " "))
-    female = choice.startswith(("female", "kadin", "openai-f"))
+    female = choice.startswith(("female", "openai-f"))
     voice = VOICES.get(data.get("lang"), VOICES["az-AZ"])[1 if female else 0]
 
     async def make():
@@ -357,7 +311,7 @@ def chat():
 
     reply, errors = ask_ai([{"role": "system", "content": system}] + history, has_image)
     if reply is None:
-        return fail("AI cavab vermədi: " + (", ".join(errors) or "Render-də heç bir API açarı yoxdur"), 502)
+        return fail("Hazırda cavab verə bilmirəm. Bir az sonra yoxlayın.", 502)  # səbəb yalnız server log-unda
     reply = re.sub(r"<think>.*?</think>", "", reply or "", flags=re.S).strip()
     reply = re.sub(r'^CMD (\{.*"music".*\})\s*$', add_video, reply, flags=re.M)
     return jsonify(reply=reply or "Boş cavab gəldi, yenidən yazın.")
