@@ -32,6 +32,7 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         self = this;
+        setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC); // səs düymələri NİKO-nun səsini dəyişsin
         getWindow().setStatusBarColor(0xff000000);
         getWindow().setNavigationBarColor(0xff000000);
         web = new WebView(this);
@@ -220,6 +221,10 @@ public class MainActivity extends Activity {
             tts.setSpeechRate(rate);
             if (text.length() > 3900) text = text.substring(0, 3900);
             if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "niko") != TextToSpeech.SUCCESS) js("onSpeakEnd()");
+        }
+
+        @JavascriptInterface public int volume() {
+            return ((android.media.AudioManager) getSystemService(AUDIO_SERVICE)).getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
         }
 
         @JavascriptInterface public void stopSpeak() { tts.stop(); }

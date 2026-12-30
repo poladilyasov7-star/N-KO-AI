@@ -40,7 +40,7 @@ pre{overflow-x:auto;background:#000;padding:10px;border-radius:8px;white-space:p
 </head>
 <body>
 <header>
-  <h1>NİKO AI <small>v16</small></h1>
+  <h1>NİKO AI <small>v18</small></h1>
   <button id="wake">Hey Niko</button>
   <button id="set">Parametrlər</button>
 </header>
@@ -60,7 +60,7 @@ pre{overflow-x:auto;background:#000;padding:10px;border-radius:8px;white-space:p
     <option value="az-AZ">Azərbaycan</option><option value="tr-TR">Türk</option><option value="en-US">English</option><option value="ru-RU">Русский</option><option value="ar-SA">العربية</option>
   </select></label>
   <label>Balonun rəngi<select id="color"><option value="#1e6bff">Mavi</option><option value="#ff10c0">Çəhrayı</option><option value="#12c977">Yaşıl</option><option value="#8b3dff">Bənövşəyi</option></select></label>
-  <label>Səs<select id="gender"><option value="male">Kişi</option><option value="female">Qadın</option><option value="eleven">Premium səs</option><option value="openai-m">HD kişi</option><option value="openai-f">HD qadın</option><option value="phone">Telefon səsi</option></select></label>
+  <label>Səs<select id="gender"><option value="male">Kişi</option><option value="female">Qadın</option><option value="fish">Canlı səs</option><option value="eleven">Premium səs</option><option value="openai-m">HD kişi</option><option value="openai-f">HD qadın</option><option value="phone">Telefon səsi</option></select></label>
   <label>Xarakter (küsmə, naz)<select id="character"><option value="1">Yanılı</option><option value="0">Sönülü</option></select></label>
   <label>Arxa plan və kilid ekranında “Hey Niko” (APK)<select id="bg"><option value="0">Sönülü</option><option value="1">Yanılı</option></select></label>
   <label>Danışarkən sözünü kəsmək<select id="barge"><option value="1">Yanılı</option><option value="0">Sönülü</option></select></label>
@@ -230,7 +230,7 @@ $("send").onclick=()=>send($("q").value);
 $("q").onkeydown=e=>{if(e.key==="Enter")send($("q").value)};
 const fields=["password","name","lang","color","rate","memory","gender","character","bg","barge","auto"];
 cfg.auto=cfg.auto||"0";
-if(!["male","female","eleven","openai-m","openai-f","phone"].includes(cfg.gender))cfg.gender="male";
+if(!["male","female","fish","eleven","openai-m","openai-f","phone"].includes(cfg.gender))cfg.gender="male";
 if(!cfg.v12){cfg.barge="0";cfg.v12=1} // öz səsini eşidib qarışdırmasın
 cfg.gender=cfg.gender||"male";cfg.character=cfg.character||"1";cfg.bg=cfg.bg||"0";
 cfg.color=cfg.color||"#1e6bff";
@@ -247,11 +247,11 @@ speak=async text=>{
   hush();const my=ticket;speaking=true;orb("speak");
   try{
     const r=await fetch("/api/tts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:cfg.password,lang:cfg.lang,gender:cfg.gender,mood,text})});
-    if(!r.ok)throw 0;
-    status("");const blob=await r.blob();if(my!==ticket)return;
+    if(!r.ok)throw new Error((await r.json().catch(()=>({}))).error||"server "+r.status);
+    status("");const blob=await r.blob();if(window.Niko?.volume?.()===0)bubble("Media səsi bağlıdır. Telefonun səs düyməsi ilə artırın.","err");if(my!==ticket)return;
     audio=new Audio(URL.createObjectURL(blob));audio.playbackRate=+cfg.rate;
     audio.onended=()=>{speaking=false;orb();resume()};await audio.play();
-  }catch{if(my===ticket){status("Server səsi alınmadı, telefonun səsi işləyir");localSpeak(text)}}
+  }catch(e){if(my===ticket){bubble("Səs alınmadı: "+e.message+". Telefonun səsi ilə oxuyuram.","err");localSpeak(text)}}
 };
 function awake(cmd){talk=true;hush();if(cmd)send(cmd);else{awaiting=true;listen()}}
 let file=null;

@@ -123,6 +123,16 @@ def openai_tts(text, voice, mood):
         w.writeframes(bytes(pcm))
     return out.getvalue()
 
+# Fish Audio rəsmi API (Azərbaycan dili dəstəklənir). s3-pro-free pulsuz developer planıdır
+def fish_tts(text, mood):
+    body = {"text": f"[{mood}] {text}" if mood else text, "format": "mp3"}
+    if os.getenv("FISH_VOICE_ID"):
+        body["reference_id"] = os.getenv("FISH_VOICE_ID")  # səs həmişə eyni qalsın
+    r = requests.post("https://api.fish.audio/v1/tts", json=body, timeout=15, headers={
+        "Authorization": f"Bearer {os.getenv('FISH_API_KEY')}", "model": os.getenv("FISH_MODEL", "s3-pro-free")})
+    r.raise_for_status()
+    return r.content
+
 @app.post("/api/tts")
 def tts():
     data = request.get_json(silent=True) or {}
@@ -170,6 +180,16 @@ def tts():
                 app.logger.error("OpenAI TTS: %s", e)
                 reason = getattr(e, "status_code", None) or str(e)
                 errors.append("OpenAI " + str(reason).encode("ascii", "ignore").decode()[:60].replace("\n", " "))
+    if choice == "fish":
+        if not os.getenv("FISH_API_KEY"):
+            errors.append("Fish: Render-de FISH_API_KEY yoxdur")
+        else:
+            try:
+                audio = fish_tts(text, str(data.get("mood", ""))[:30])
+                return Response(audio, mimetype="audio/mpeg", headers={"X-Voice": "Fish"})
+            except requests.RequestException as e:
+                app.logger.error("Fish TTS: %s %s", e, getattr(e.response, "text", "")[:300])
+                errors.append(f"Fish {getattr(e.response, 'status_code', 'offline')}")
     female = choice.startswith(("female", "openai-f"))
     voice = VOICES.get(data.get("lang"), VOICES["az-AZ"])[1 if female else 0]
 
@@ -180,11 +200,25 @@ def tts():
         return b"".join([c["data"] async for c in stream if c["type"] == "audio"])
 
     try:
-        audio = asyncio.run(asyncio.wait_for(make(), 20))
+        audio = asyncio.run(asyncio.wait_for(make(), 10))
+        if audio:
+            return Response(audio, mimetype="audio/mpeg", headers={"X-Voice": "Microsoft", "X-Voice-Error": "; ".join(errors)})
+        errors.append("Microsoft empty")
     except Exception as e:
-        app.logger.error("TTS: %s", e)
-        return fail(f"Səs yaradılmadı. Microsoft: {type(e).__name__}. {'; '.join(errors)}", 502)
-    return Response(audio, mimetype="audio/mpeg", headers={"X-Voice": "Microsoft", "X-Voice-Error": "; ".join(errors)})
+        app.logger.error("Microsoft TTS: %s", e)
+        errors.append(f"Microsoft {type(e).__name__}")
+
+    try:  # son ehtiyat: Google TTS (açarsız). Azərbaycan dili yoxdur, türk səsi ilə oxuyur
+        from gtts import gTTS
+        lang = str(data.get("lang", ""))[:2]
+        out = io.BytesIO()
+        gTTS(text.translate(str.maketrans("əƏqQxX", "eEgGhH")),
+             lang=lang if lang in ("en", "ru", "ar") else "tr", timeout=8).write_to_fp(out)
+        return Response(out.getvalue(), mimetype="audio/mpeg", headers={"X-Voice": "Google TTS", "X-Voice-Error": "; ".join(errors)})
+    except Exception as e:
+        app.logger.error("gTTS: %s", e)
+        errors.append(f"gTTS {type(e).__name__}")
+    return fail("; ".join(errors), 502)
 
 @app.post("/api/stt")
 def stt():
